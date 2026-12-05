@@ -153,6 +153,13 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         self.assertTrue(bool((obs["t_rel"] & (1 << 7)).any()))
         self.assertTrue(bool((obs["t_rel"] & (1 << 6)).any()))
 
+        # 回归测试：在特别指导中选中卡再取消，必须将该卡移出本轮候选，杜绝贪婪死循环
+        cancel_idx = next(i for i, a in enumerate(actions) if a.kind == "ctrl_leave" and a.payload.get("cancel_pick"))
+        env.step(cancel_idx)
+        next_actions = env.legal_actions()
+        remaining_pick_indices = [a.payload["deck_idx"] for a in next_actions if a.kind == "guidance_pick_card"]
+        self.assertNotIn(target_idx, remaining_pick_indices)
+
     def test_batching_bc_and_colab_notebook(self) -> None:
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         py_compile.compile(os.path.join(root, "gakumas_rl", "model.py"), doraise=True)

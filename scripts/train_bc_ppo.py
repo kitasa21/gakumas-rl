@@ -152,15 +152,19 @@ def evaluate_model(
     next_seed = base_seed
     active_states = []
     active_flags = []
+    active_steps = []
+    max_eval_steps = 400
     for e in envs:
         if next_seed < base_seed + episodes:
             st, _ = e.reset(seed=next_seed)
             next_seed += 1
             active_states.append(st)
             active_flags.append(True)
+            active_steps.append(0)
         else:
             active_states.append(None)
             active_flags.append(False)
+            active_steps.append(0)
 
     with torch.no_grad():
         while completed < episodes:
@@ -176,6 +180,10 @@ def evaluate_model(
 
             for idx_pos, env_i in enumerate(live_indices):
                 st, _, done, _, info = envs[env_i].step(chosen[idx_pos])
+                active_steps[env_i] += 1
+                if not done and active_steps[env_i] >= max_eval_steps:
+                    done = True
+                    info = {"failed": True}
                 if done:
                     completed += 1
                     if not info.get("failed", False):
@@ -189,6 +197,7 @@ def evaluate_model(
                         st, _ = envs[env_i].reset(seed=next_seed)
                         next_seed += 1
                         active_states[env_i] = st
+                        active_steps[env_i] = 0
                     else:
                         active_flags[env_i] = False
                 else:
@@ -271,9 +280,14 @@ def run_ppo(args: argparse.Namespace) -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
     run_cfg = RunConfig(p_idol_id=args.p_idol_id, random_plan=args.random_plan or None)
+    mode_desc = (
+        f"random_plan={run_cfg.random_plan}"
+        if run_cfg.random_plan
+        else f"idol={run_cfg.idol_name} ({run_cfg.plan}/{run_cfg.recommended_effect})"
+    )
     print(
-        f"[Init] Device={device} | idol={run_cfg.idol_name} ({run_cfg.plan}/{run_cfg.recommended_effect}) | "
-        f"random_plan={run_cfg.random_plan} | num_envs={args.num_envs} | updates={args.updates}"
+        f"[Init] Device={device} | {mode_desc} | num_envs={args.num_envs} | updates={args.updates}",
+        flush=True,
     )
 
     torch.manual_seed(args.seed)
@@ -442,7 +456,8 @@ def run_ppo(args: argparse.Namespace) -> None:
             print(
                 f"[PPO {update:04d}/{args.updates}] steps={total_env_steps:,} ({sps:,.0f} sps) | "
                 f"pi={np.mean(pi_losses):.4f} v={np.mean(v_losses):.4f} "
-                f"ent={np.mean(ents):.3f} kl={np.mean(kls):.4f}"
+                f"ent={np.mean(ents):.3f} kl={np.mean(kls):.4f}",
+                flush=True,
             )
 
         if update % args.eval_interval == 0 or update == args.updates:
@@ -450,7 +465,8 @@ def run_ppo(args: argparse.Namespace) -> None:
             print(
                 f"  >>> [Eval @ {update}] pass={ev['pass_rate']:.1f}% | "
                 f"mean={ev['mean']:,.0f} | median={ev['median']:,.0f} | "
-                f"max={ev['max']:,} | ranks={ev['ranks']}"
+                f"max={ev['max']:,} | ranks={ev['ranks']}",
+                flush=True,
             )
             ckpt = {
                 "model": model.state_dict(),

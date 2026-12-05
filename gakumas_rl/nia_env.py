@@ -358,8 +358,9 @@ class NIAEnv:
             sel_idx = s.ctx.get("selected_card_idx")
             if sel_idx is None:
                 if s.ctx["remaining_slots"] > 0:
+                    excluded = s.ctx.get("excluded_card_indices", set())
                     for idx, card in enumerate(s.deck):
-                        if self._card_guidance_options(s, card):
+                        if idx not in excluded and self._card_guidance_options(s, card):
                             actions.append(
                                 ActionChoice(
                                     kind="guidance_pick_card",
@@ -510,6 +511,7 @@ class NIAEnv:
                 "remaining_slots": self.MAX_GUIDANCE_SLOTS_MASTER,
                 "selected_card_idx": None,
                 "guidance_options": [],
+                "excluded_card_indices": set(),
             }
         elif act == "outing":
             s.phase = Phase.EVENT_CHOICE
@@ -590,6 +592,10 @@ class NIAEnv:
     def _handle_special_guidance(self, s: NIAState, choice: ActionChoice) -> None:
         if choice.kind == "ctrl_leave":
             if choice.payload.get("cancel_pick"):
+                # 取消选卡后排除该卡，防止贪婪策略在 选卡 <-> 取消 之间无限死循环
+                sel = s.ctx.get("selected_card_idx")
+                if sel is not None:
+                    s.ctx.setdefault("excluded_card_indices", set()).add(sel)
                 s.ctx["selected_card_idx"] = None
                 s.ctx["guidance_options"] = []
                 return
