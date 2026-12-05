@@ -176,6 +176,45 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
             nb = json.load(fh)
         self.assertGreaterEqual(len(nb["cells"]), 5)
 
+    def test_direction_a_engine_bridge_and_surrogate_encoding(self) -> None:
+        from gakumas_rl.config import AUDITION_TIERS_BY_WEEK
+        from gakumas_rl.engine_bridge import GakumasEngineEvaluator, state_to_engine_request
+        from gakumas_rl.surrogate import S_CAT_DIM, S_EXT_DIM, S_NUM_DIM, collate_snapshots_np, encode_audition_snapshot
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in (
+            ("gakumas_rl", "surrogate.py"),
+            ("gakumas_rl", "engine_bridge.py"),
+            ("scripts", "collect_surrogate_data.py"),
+            ("scripts", "train_surrogate.py"),
+            ("scripts", "eval_real_engine.py"),
+        ):
+            py_compile.compile(os.path.join(root, *rel), doraise=True)
+
+        nb_a = os.path.join(root, "notebooks", "train_colab_direction_a.ipynb")
+        with open(nb_a, "r", encoding="utf-8") as fh:
+            nb = json.load(fh)
+        self.assertGreaterEqual(len(nb["cells"]), 6)
+
+        env = NIAEnv(config=RunConfig(random_plan="anomaly"))
+        enc = OuterEncoder()
+        st, _ = env.reset(seed=99)
+        spec = AUDITION_TIERS_BY_WEEK[9][1]
+        snap = encode_audition_snapshot(st, spec, enc)
+        b = collate_snapshots_np([snap, snap])
+        self.assertEqual(b["s_num"].shape, (2, S_NUM_DIM))
+        self.assertEqual(b["s_cat"].shape, (2, S_CAT_DIM))
+        self.assertEqual(b["t_ext"].shape[2], S_EXT_DIM)
+
+        # 真实调用 Node.js gakumas-engine 跑 2 场真打牌
+        req = state_to_engine_request(st, spec, num_rollouts=2, seed=99)
+        with GakumasEngineEvaluator(num_workers=1, num_rollouts=2) as eng:
+            res = eng.evaluate_request(req)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["scores_mean"]), 3)
+        self.assertGreaterEqual(res["total_mean"], 0.0)
+        self.assertGreaterEqual(res["stamina_after_mean"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,9 +35,10 @@ def collect_bc_dataset(
     episodes: int,
     seed: int = 10000,
     config: Optional[RunConfig] = None,
+    evaluator: Optional[object] = None,
 ) -> Tuple[List[Dict[str, np.ndarray]], List[int], List[float]]:
     """使用启发式基线采集 (obs, action_idx, final_return) 离线轨迹用于 BC 预训练。"""
-    env = NIAEnv(config=config)
+    env = NIAEnv(config=config, evaluator=evaluator)
     enc = OuterEncoder()
     rng = random.Random(seed)
 
@@ -83,6 +84,7 @@ def train_bc(
     batch_size: int,
     lr: float,
     config: Optional[RunConfig] = None,
+    evaluator: Optional[object] = None,
 ) -> None:
     import torch
     import torch.nn.functional as F
@@ -91,8 +93,8 @@ def train_bc(
         return
 
     t0 = time.perf_counter()
-    print(f"[BC] 正在采集 {episodes} 局启发式专家轨迹...")
-    all_obs, all_act, all_ret = collect_bc_dataset(episodes, config=config)
+    print(f"[BC] 正在采集 {episodes} 局启发式专家轨迹...", flush=True)
+    all_obs, all_act, all_ret = collect_bc_dataset(episodes, config=config, evaluator=evaluator)
     n = len(all_obs)
     print(f"[BC] 采集完成: {n:,} 步 ({time.perf_counter() - t0:.1f}s)，开始预训练 {epochs} epochs...")
 
@@ -138,11 +140,12 @@ def evaluate_model(
     base_seed: int = 90000,
     greedy: bool = True,
     config: Optional[RunConfig] = None,
+    evaluator: Optional[object] = None,
 ) -> Dict[str, object]:
     import torch
 
     model.eval()
-    envs = [NIAEnv(config=config) for _ in range(min(32, episodes))]
+    envs = [NIAEnv(config=config, evaluator=evaluator) for _ in range(min(32, episodes))]
     enc = OuterEncoder()
     scores: List[int] = []
     passed = 0
@@ -280,13 +283,21 @@ def run_ppo(args: argparse.Namespace) -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
     run_cfg = RunConfig(p_idol_id=args.p_idol_id, random_plan=args.random_plan or None)
+    evaluator = None
+    eval_desc = "HeuristicSurrogate"
+    if args.surrogate_ckpt and os.path.isfile(args.surrogate_ckpt):
+        from gakumas_rl.surrogate import NeuralSurrogateEvaluator
+
+        evaluator = NeuralSurrogateEvaluator(args.surrogate_ckpt, device=str(device))
+        eval_desc = f"NeuralSurrogate({os.path.basename(args.surrogate_ckpt)})"
+
     mode_desc = (
         f"random_plan={run_cfg.random_plan}"
         if run_cfg.random_plan
         else f"idol={run_cfg.idol_name} ({run_cfg.plan}/{run_cfg.recommended_effect})"
     )
     print(
-        f"[Init] Device={device} | {mode_desc} | num_envs={args.num_envs} | updates={args.updates}",
+        f"[Init] Device={device} | {mode_desc} | evaluator={eval_desc} | num_envs={args.num_envs} | updates={args.updates}",
         flush=True,
     )
 
@@ -322,13 +333,15 @@ def run_ppo(args: argparse.Namespace) -> None:
             batch_size=args.minibatch_size,
             lr=args.bc_lr,
             config=run_cfg,
+            evaluator=evaluator,
         )
         if args.bc_episodes > 0:
-            ev = evaluate_model(model, device, episodes=args.eval_episodes, config=run_cfg)
+            ev = evaluate_model(model, device, episodes=args.eval_episodes, config=run_cfg, evaluator=evaluator)
             best_eval_mean = float(ev["mean"])
             print(
                 f"[Eval after BC] pass={ev['pass_rate']:.1f}% | mean={ev['mean']:,.0f} | "
-                f"median={ev['median']:,.0f} | max={ev['max']:,} | ranks={ev['ranks']}"
+                f"median={ev['median']:,.0f} | max={ev['max']:,} | ranks={ev['ranks']}",
+                flush=True,
             )
             torch.save(
                 {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": 0, "best_eval_mean": best_eval_mean, "args": vars(args)},
@@ -336,7 +349,7 @@ def run_ppo(args: argparse.Namespace) -> None:
             )
 
     # 阶段 2: 向量化 Maskable PPO
-    envs = [NIAEnv(config=run_cfg) for _ in range(args.num_envs)]
+    envs = [NIAEnv(config=run_cfg, evaluator=evaluator) for _ in range(args.num_envs)]
     enc = OuterEncoder()
     states = [e.reset(seed=args.seed * 1000 + i)[0] for i, e in enumerate(envs)]
     ep_seed_cursor = args.seed * 1000 + args.num_envs
@@ -461,7 +474,7 @@ def run_ppo(args: argparse.Namespace) -> None:
             )
 
         if update % args.eval_interval == 0 or update == args.updates:
-            ev = evaluate_model(model, device, episodes=args.eval_episodes, config=run_cfg)
+            ev = evaluate_model(model, device, episodes=args.eval_episodes, config=run_cfg, evaluator=evaluator)
             print(
                 f"  >>> [Eval @ {update}] pass={ev['pass_rate']:.1f}% | "
                 f"mean={ev['mean']:,.0f} | median={ev['median']:,.0f} | "
@@ -498,6 +511,7 @@ def parse_args() -> argparse.Namespace:
     # 偶像与流派配置
     p.add_argument("--p-idol-id", type=int, default=21, help="默认 21=藤田ことね SSR(理性好印象)")
     p.add_argument("--random-plan", type=str, default="", help="跨偶像泛化训练: sense | logic | anomaly | all")
+    p.add_argument("--surrogate-ckpt", type=str, default="", help="方向 A：加载由 gakumas-engine 蒸馏的 BattleSurrogateNet 检查点")
     # 模型规模
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--n-layers", type=int, default=4)
