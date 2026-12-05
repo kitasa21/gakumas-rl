@@ -232,10 +232,8 @@ def export_onnx(model: "NIAMacroNet", output_path: str) -> None:
     input_names = ["g_num", "g_cat", "t_kind", "t_num", "t_ext", "t_rel", "t_mask", "a_tok", "a_mask"]
     args = tuple(sample[k] for k in input_names)
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    torch.onnx.export(
-        _OnnxWrapper(model_cpu),
-        args,
-        output_path,
+    wrapper = _OnnxWrapper(model_cpu).eval()
+    export_kwargs = dict(
         input_names=input_names,
         output_names=["logits", "quantiles"],
         dynamic_axes={
@@ -253,6 +251,11 @@ def export_onnx(model: "NIAMacroNet", output_path: str) -> None:
         },
         opset_version=17,
     )
+    try:
+        # 优先使用稳定兼容的传统导出路径，避免 PyTorch 2.9+ dynamo 对 dynamic_axes 的额外限制
+        torch.onnx.export(wrapper, args, output_path, dynamo=False, **export_kwargs)
+    except TypeError:
+        torch.onnx.export(wrapper, args, output_path, **export_kwargs)
     print(f"[ONNX] 已导出模型至: {output_path}")
 
 

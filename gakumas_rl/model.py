@@ -142,7 +142,8 @@ if TORCH_AVAILABLE:
                 nn.Linear(d_model, len(QUANTILES)),
             )
 
-            self.register_buffer("bit_shifts", torch.arange(REL_BITS, dtype=torch.long), persistent=False)
+            # 用 2^k 整数除法 + 取余替代位运算 >> / &，保证 ONNX (opset 17 & dynamo) 原生兼容
+            self.register_buffer("bit_divisors", (1 << torch.arange(REL_BITS, dtype=torch.long)), persistent=False)
 
         def forward(self, batch: Dict[str, "torch.Tensor"]) -> Tuple["torch.Tensor", "torch.Tensor"]:
             """
@@ -172,8 +173,11 @@ if TORCH_AVAILABLE:
             x = x.clone()
             x[:, 0, :] = x[:, 0, :] + g_vec
 
-            # 展开 8-bit 关系矩阵 -> (B, T, T, 8)
-            rel_bits = ((batch["t_rel"].unsqueeze(-1) >> self.bit_shifts) & 1).float()
+            # 展开 8-bit 关系矩阵 -> (B, T, T, 8)，避免 ONNX 不支持的 bitwise_right_shift/and
+            rel_bits = torch.remainder(
+                torch.div(batch["t_rel"].unsqueeze(-1), self.bit_divisors, rounding_mode="floor"),
+                2,
+            ).float()
             pad_mask = batch["t_mask"]
 
             for layer in self.layers:
