@@ -24,6 +24,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from gakumas_rl.batching import collate_observations_np, to_torch_batch
+from gakumas_rl.config import RunConfig
 from gakumas_rl.encoder import OuterEncoder
 from gakumas_rl.model import NIAMacroNet, QUANTILES, TORCH_AVAILABLE, quantile_huber_loss
 from gakumas_rl.nia_env import NIAEnv
@@ -33,9 +34,10 @@ from scripts.run_baseline import heuristic_policy
 def collect_bc_dataset(
     episodes: int,
     seed: int = 10000,
+    config: Optional[RunConfig] = None,
 ) -> Tuple[List[Dict[str, np.ndarray]], List[int], List[float]]:
     """使用启发式基线采集 (obs, action_idx, final_return) 离线轨迹用于 BC 预训练。"""
-    env = NIAEnv()
+    env = NIAEnv(config=config)
     enc = OuterEncoder()
     rng = random.Random(seed)
 
@@ -80,6 +82,7 @@ def train_bc(
     epochs: int,
     batch_size: int,
     lr: float,
+    config: Optional[RunConfig] = None,
 ) -> None:
     import torch
     import torch.nn.functional as F
@@ -89,7 +92,7 @@ def train_bc(
 
     t0 = time.perf_counter()
     print(f"[BC] 正在采集 {episodes} 局启发式专家轨迹...")
-    all_obs, all_act, all_ret = collect_bc_dataset(episodes)
+    all_obs, all_act, all_ret = collect_bc_dataset(episodes, config=config)
     n = len(all_obs)
     print(f"[BC] 采集完成: {n:,} 步 ({time.perf_counter() - t0:.1f}s)，开始预训练 {epochs} epochs...")
 
@@ -134,11 +137,12 @@ def evaluate_model(
     episodes: int = 100,
     base_seed: int = 90000,
     greedy: bool = True,
+    config: Optional[RunConfig] = None,
 ) -> Dict[str, object]:
     import torch
 
     model.eval()
-    envs = [NIAEnv() for _ in range(min(32, episodes))]
+    envs = [NIAEnv(config=config) for _ in range(min(32, episodes))]
     enc = OuterEncoder()
     scores: List[int] = []
     passed = 0
@@ -266,7 +270,11 @@ def run_ppo(args: argparse.Namespace) -> None:
     import torch
 
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
-    print(f"[Init] Device={device} | num_envs={args.num_envs} | rollout_steps={args.rollout_steps} | updates={args.updates}")
+    run_cfg = RunConfig(p_idol_id=args.p_idol_id, random_plan=args.random_plan or None)
+    print(
+        f"[Init] Device={device} | idol={run_cfg.idol_name} ({run_cfg.plan}/{run_cfg.recommended_effect}) | "
+        f"random_plan={run_cfg.random_plan} | num_envs={args.num_envs} | updates={args.updates}"
+    )
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -299,21 +307,22 @@ def run_ppo(args: argparse.Namespace) -> None:
             epochs=args.bc_epochs,
             batch_size=args.minibatch_size,
             lr=args.bc_lr,
+            config=run_cfg,
         )
         if args.bc_episodes > 0:
-            ev = evaluate_model(model, device, episodes=args.eval_episodes)
+            ev = evaluate_model(model, device, episodes=args.eval_episodes, config=run_cfg)
             best_eval_mean = float(ev["mean"])
             print(
                 f"[Eval after BC] pass={ev['pass_rate']:.1f}% | mean={ev['mean']:,.0f} | "
                 f"median={ev['median']:,.0f} | max={ev['max']:,} | ranks={ev['ranks']}"
             )
             torch.save(
-                {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": 0, "best_eval_mean": best_eval_mean},
+                {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": 0, "best_eval_mean": best_eval_mean, "args": vars(args)},
                 os.path.join(args.save_dir, "best.pt"),
             )
 
     # 阶段 2: 向量化 Maskable PPO
-    envs = [NIAEnv() for _ in range(args.num_envs)]
+    envs = [NIAEnv(config=run_cfg) for _ in range(args.num_envs)]
     enc = OuterEncoder()
     states = [e.reset(seed=args.seed * 1000 + i)[0] for i, e in enumerate(envs)]
     ep_seed_cursor = args.seed * 1000 + args.num_envs
@@ -437,7 +446,7 @@ def run_ppo(args: argparse.Namespace) -> None:
             )
 
         if update % args.eval_interval == 0 or update == args.updates:
-            ev = evaluate_model(model, device, episodes=args.eval_episodes)
+            ev = evaluate_model(model, device, episodes=args.eval_episodes, config=run_cfg)
             print(
                 f"  >>> [Eval @ {update}] pass={ev['pass_rate']:.1f}% | "
                 f"mean={ev['mean']:,.0f} | median={ev['median']:,.0f} | "
@@ -470,6 +479,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--export-onnx", action="store_true")
     p.add_argument("--cpu", action="store_true")
     p.add_argument("--seed", type=int, default=42)
+    # 偶像与流派配置
+    p.add_argument("--p-idol-id", type=int, default=21, help="默认 21=藤田ことね SSR(理性好印象)")
+    p.add_argument("--random-plan", type=str, default="", help="跨偶像泛化训练: sense | logic | anomaly | all")
     # 模型规模
     p.add_argument("--d-model", type=int, default=128)
     p.add_argument("--n-layers", type=int, default=4)

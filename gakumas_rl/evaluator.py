@@ -1,8 +1,7 @@
-"""内外层解耦的战斗评估接口 (BattleEvaluator) 与快速代理估值器 (Surrogate)。
+"""内外层解耦的战斗评估接口 (BattleEvaluator) 与全流派真实 DSL 代理评估器。
 
-支持无缝热插拔：
-1. HeuristicSurrogateEvaluator: < 0.05 ms/次，用于早期外层状态机联调与高速 PPO 预训练；
-2. 后续可替换为 GakumasEngineEvaluator (Node/Rust 跑 gakumas-engine) 或 GKMSUINetSurrogateEvaluator。
+支持全部 3 大流派（sense / logic / anomaly）与 7 种推荐效果的真实卡池估值，
+后续可直接无缝热插拔 gakumas-engine（Node/Rust 真实打牌）或 GKMSUINet 神经估值器。
 """
 
 from __future__ import annotations
@@ -11,22 +10,14 @@ import math
 import random
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, List, Sequence, Tuple, TYPE_CHECKING
+from typing import List, Optional, Tuple, TYPE_CHECKING
 
-from .config import (
-    AuditionStageSpec,
-    CardSpec,
-    CustomizeOption,
-    DrinkSpec,
-    MVP_CARD_CATALOG,
-    MVP_CUSTOMIZE_OPTIONS,
-    MVP_DRINK_CATALOG,
-    lesson_stamina_cost,
-)
+from .catalog import GameCatalog, get_catalog
+from .config import AuditionStageSpec, lesson_stamina_cost
 from .formulas import shortfall_penalty_rate
 
 if TYPE_CHECKING:
-    from .nia_env import CardInstance, NIAState
+    from .nia_env import NIAState
 
 
 @dataclass
@@ -45,7 +36,7 @@ class StageResult:
 
 @dataclass
 class RadarPrediction:
-    """供外层神经网络 g_num 使用的战力雷达先验特征（不消耗环境状态）。"""
+    """供外层神经网络 g_num 使用的战力雷达先验特征。"""
 
     expected_scores: Tuple[float, float, float]
     pass_probability: float
@@ -83,102 +74,129 @@ class BattleEvaluator(ABC):
         raise NotImplementedError
 
 
-def effective_card_stats(
-    card: "CardInstance",
-    catalog: Dict[str, CardSpec] = MVP_CARD_CATALOG,
-    cust_map: Dict[str, CustomizeOption] = None,
-) -> Dict[str, float]:
-    """计算单张卡牌叠加强化(+)与特别指导定制词条后的有效数值。"""
-    if cust_map is None:
-        cust_map = {c.customize_id: c for c in MVP_CUSTOMIZE_OPTIONS}
-    spec = catalog[card.card_id]
-    upg_mult = 1.32 if card.upgrade >= 1 else 1.0
-    score = spec.base_score * upg_mult
-    growth = spec.buff_growth * upg_mult
-    conversion = spec.conversion_scale * (1.25 if card.upgrade >= 1 else 1.0)
-    guard = spec.guard_gain * upg_mult
-    heal = spec.heal_gain * (1.25 if card.upgrade >= 1 else 1.0)
-    cost = max(0, spec.cost - (1 if card.upgrade >= 1 and spec.cost >= 3 else 0))
-    extra = 1.0 if spec.extra_action else 0.0
-
-    for cid, cnt in card.customizes:
-        opt = cust_map.get(cid)
-        if opt is None:
-            continue
-        score += opt.score_delta * cnt
-        growth += opt.growth_delta * cnt
-        conversion += opt.conversion_delta * cnt
-        cost = max(0, cost + opt.cost_delta * cnt)
-        if opt.add_extra_action:
-            extra = 1.0
-
-    return {
-        "score": score,
-        "growth": growth,
-        "conversion": conversion,
-        "guard": guard,
-        "heal": heal,
-        "cost": float(cost),
-        "extra": extra,
-        "single_use": 1.0 if spec.single_use else 0.0,
-        "is_trouble": 1.0 if spec.category == "trouble" else 0.0,
-    }
-
-
 class HeuristicSurrogateEvaluator(BattleEvaluator):
-    """高速解析式卡组战力代理评估器（用于外层状态机验证与高速 PPO 预训练）。
+    """基于官方 gakumas-data 真实 DSL 的全流派卡组战力代理评估器。
 
-    模型刻画的关键卡牌构筑权衡：
-    1. 牌库精简度（过厚或含障碍牌会稀释关键牌上手率）；
-    2. 成长引擎 × 转分爆发的乘性联动（只拿成长或只拿转分都会低分）；
-    3. 定制词条、强化、再动卡带来的高倍率爆发；
-    4. 三维属性、审查基准（足切り △ 惩罚）与回合数对分项得分的影响；
-    5. 饮料带来的爆发增益与体力续航。
+    按不同流派建模真实的打牌乘性协同：
+    - sense (感性):   (好调 + 绝好调 + 集中) × 高段数直接输出 × 增分/双倍发动
+    - logic (理性):   好印象引擎 × 好印象转分 + 干劲 × 元气 × 元气转分
+    - anomaly (非凡): 全力充能 + 强气/温存双态切换 + 热意/保留 × 全力爆发
     """
 
-    def __init__(
-        self,
-        catalog: Dict[str, CardSpec] = MVP_CARD_CATALOG,
-        drinks: Dict[str, DrinkSpec] = MVP_DRINK_CATALOG,
-    ) -> None:
-        self.catalog = catalog
-        self.drinks = drinks
-        self.cust_map = {c.customize_id: c for c in MVP_CUSTOMIZE_OPTIONS}
+    def __init__(self, catalog: Optional[GameCatalog] = None) -> None:
+        self.catalog = catalog or get_catalog()
 
     def _deck_power(self, state: "NIAState") -> Tuple[float, float]:
-        """返回 (综合打牌基础战力, 续航缓冲系数)。"""
+        cat = self.catalog
         n = max(1, len(state.deck))
-        total_score = 0.0
-        total_growth = 0.0
-        total_conv = 0.0
-        total_guard = 0.0
-        total_heal = 0.0
-        extra_cnt = 0.0
-        trouble_cnt = 0.0
-        single_cnt = 0.0
+        plan = state.config.plan
+
+        tot = {
+            "score": 0.0,
+            "hits": 0.0,
+            "good_cond": 0.0,
+            "perfect_cond": 0.0,
+            "concentration": 0.0,
+            "conc_mult_bonus": 0.0,
+            "good_imp": 0.0,
+            "conv_imp": 0.0,
+            "motivation": 0.0,
+            "genki": 0.0,
+            "conv_genki": 0.0,
+            "fp_charge": 0.0,
+            "conv_charge": 0.0,
+            "enthusiasm": 0.0,
+            "strength": 0.0,
+            "preserv": 0.0,
+            "hold": 0.0,
+            "fp_payoff": 0.0,
+            "extra": 0.0,
+            "draw": 0.0,
+            "heal": 0.0,
+            "cost_red": 0.0,
+            "double_fx": 0.0,
+            "score_buff": 0.0,
+            "extend": 0.0,
+            "single": 0.0,
+            "trouble": 0.0,
+            "engine": 0.0,
+            "upgraded": 0.0,
+            "cust_levels": 0.0,
+        }
 
         for card in state.deck:
-            st = effective_card_stats(card, self.catalog, self.cust_map)
-            total_score += st["score"]
-            total_growth += st["growth"]
-            total_conv += st["conversion"]
-            total_guard += st["guard"]
-            total_heal += st["heal"]
-            extra_cnt += st["extra"]
-            trouble_cnt += st["is_trouble"]
-            single_cnt += st["single_use"]
+            spec = cat.cards[card.card_id]
+            f = cat.card_features(card.card_id, card.customizes)
+            tot["score"] += f["score"]
+            tot["hits"] += f["hits"]
+            tot["good_cond"] += f["good_cond"]
+            tot["perfect_cond"] += f["perfect_cond"]
+            tot["concentration"] += f["concentration"]
+            tot["conc_mult_bonus"] += max(0.0, f["conc_mult"] - 1.0)
+            tot["good_imp"] += f["good_imp"]
+            tot["conv_imp"] += f["conv_imp"]
+            tot["motivation"] += f["motivation"]
+            tot["genki"] += f["genki"]
+            tot["conv_genki"] += f["conv_genki"] + f["conv_mot"]
+            tot["fp_charge"] += f["fp_charge"]
+            tot["conv_charge"] += f["conv_charge"]
+            tot["enthusiasm"] += f["enthusiasm"]
+            tot["strength"] += f["to_strength"]
+            tot["preserv"] += f["to_preserv"]
+            tot["hold"] += f["hold_card"]
+            tot["fp_payoff"] += f["full_power_payoff"]
+            tot["extra"] += f["extra_action"]
+            tot["draw"] += f["draw"]
+            tot["heal"] += f["heal"]
+            tot["cost_red"] += f["cost_red"]
+            tot["double_fx"] += f["double_fx"]
+            tot["score_buff"] += f["score_buff"]
+            tot["extend"] += f["extend_turn"]
+            tot["engine"] += f["is_growth_engine"]
+            if spec.limit == 1:
+                tot["single"] += 1.0
+            if spec.category == "trouble":
+                tot["trouble"] += 1.0
+            if spec.upgraded:
+                tot["upgraded"] += 1.0
+            tot["cust_levels"] += float(card.customize_count())
 
-        # 有效卡组密度：精简卡组（12~16张且多消耗卡压缩）上手率高，过厚或障碍卡受惩罚
-        effective_size = max(8.0, n - 0.35 * single_cnt + 1.5 * trouble_cnt)
+        # 有效卡组精简度（消耗卡压缩牌库加分，卡组过厚/障碍卡减分）
+        effective_size = max(8.5, n - 0.35 * tot["single"] + 1.6 * tot["trouble"])
         density = 12.0 / effective_size
 
-        # 成长引擎 * 转分爆发的非线性协同（好印象/集中随回合复利滚雪球）
-        engine_term = (max(1.0, total_growth) ** 1.15) * (1.0 + 0.65 * total_conv)
-        direct_term = 1.2 * total_score
-        tempo_bonus = 1.0 + 0.11 * min(extra_cnt, 7.0)
-        raw_power = (direct_term + 2.8 * engine_term) * density * tempo_bonus
+        # 按流派计算核心协同战力
+        if plan == "sense":
+            good_mult = 1.0 + 0.08 * min(tot["good_cond"], 18.0) + 0.25 * min(tot["perfect_cond"], 6.0)
+            conc_term = tot["concentration"] * (1.0 + 0.35 * tot["conc_mult_bonus"])
+            burst_term = tot["score"] + 10.0 * tot["hits"] + 4.5 * conc_term
+            plan_power = burst_term * good_mult * (1.0 + 0.15 * tot["engine"])
+        elif plan == "logic":
+            imp_branch = (max(1.0, tot["good_imp"]) ** 1.12) * (1.0 + 0.65 * tot["conv_imp"]) * 4.2
+            drive_branch = (
+                math.sqrt(max(1.0, tot["motivation"] * max(1.0, tot["genki"])))
+                * (1.0 + 0.70 * tot["conv_genki"])
+                * 6.5
+            )
+            plan_power = (1.1 * tot["score"] + imp_branch + drive_branch) * (1.0 + 0.18 * tot["engine"])
+        else:  # anomaly
+            switch_synergy = min(tot["strength"], tot["preserv"]) * 24.0 + (tot["strength"] + tot["preserv"]) * 7.0
+            charge_synergy = (max(1.0, tot["fp_charge"]) ** 1.10) * (1.0 + 0.55 * (tot["fp_payoff"] + tot["conv_charge"])) * 5.0
+            plan_power = (1.2 * tot["score"] + switch_synergy + charge_synergy + tot["enthusiasm"] * 5.0 + tot["hold"] * 12.0)
 
-        sustain = (total_guard * 0.15 + total_heal * 0.9) / max(1.0, n / 10.0)
+        # 通用节奏 / 增幅 / 定制成长乘数
+        tempo = (
+            1.0
+            + 0.09 * min(tot["extra"], 7.0)
+            + 0.05 * min(tot["draw"], 6.0)
+            + 0.05 * min(tot["cost_red"], 5.0)
+            + 0.14 * min(tot["double_fx"], 3.0)
+            + 0.22 * min(tot["score_buff"], 2.0)
+            + 0.16 * min(tot["extend"], 2.0)
+            + 0.03 * min(tot["cust_levels"], 8.0)
+        )
+        raw_power = max(40.0, plan_power) * density * tempo
+        sustain = (tot["genki"] * 0.14 + tot["heal"] * 0.9 + tot["cost_red"] * 1.2) / max(1.0, n / 10.0)
         return raw_power, sustain
 
     def _estimate_audition_scores(
@@ -194,35 +212,30 @@ class HeuristicSurrogateEvaluator(BattleEvaluator):
         drink_heal = 0
         used_drinks: List[int] = []
         if use_drinks and state.drinks:
-            # 最终试镜全喝，前两次试镜在有富余或低体力时喝最适配的 1~2 瓶
             max_use = len(state.drinks) if stage_spec.stage_key == "finale" else min(1, len(state.drinks))
             scored_slots = sorted(
                 range(len(state.drinks)),
-                key=lambda idx: self.drinks[state.drinks[idx]].score_boost,
+                key=lambda idx: self.catalog.drink_score_boost(state.drinks[idx]),
                 reverse=True,
             )
             for idx in scored_slots[:max_use]:
-                dspec = self.drinks[state.drinks[idx]]
-                drink_boost += dspec.score_boost
-                drink_heal += dspec.stamina_heal
+                did = state.drinks[idx]
+                drink_boost += self.catalog.drink_score_boost(did)
+                drink_heal += self.catalog.drink_stamina_heal(did)
                 used_drinks.append(idx)
 
-        # 回合数非线性放大（8 -> 10 -> 12 回合复利爆发）
-        turn_scale = (stage_spec.turn_count / 8.0) ** 4.2
-        # 体力不足会限制高费牌打出
+        turn_scale = (stage_spec.turn_count / 8.0) ** 4.1
         stamina_ratio = min(1.0, max(0.45, (state.stamina + drink_heal + sustain * 2.5) / 24.0))
 
-        # 三维分项得分分配：由各维属性倍率与偶像属性顺位决定回合权重
         order_weights = {1: 0.48, 2: 0.31, 3: 0.21}
         attr_scores: List[float] = []
         for i in range(3):
             w = order_weights[state.config.param_order[i]]
-            # 属性转倍率（反映 NIA 试镜高三维的倍率放大）
             param_mult = 1.0 + (state.params[i] / 95.0) ** 1.15
-            s_i = deck_power * w * param_mult * turn_scale * shortfall * drink_boost * stamina_ratio * 2.4
+            s_i = deck_power * w * param_mult * turn_scale * shortfall * drink_boost * stamina_ratio * 2.1
             attr_scores.append(max(200.0, s_i))
 
-        est_cost = max(2.0, stage_spec.stamina_cost - sustain * 0.6 - drink_heal)
+        est_cost = max(2.0, stage_spec.stamina_cost - sustain * 0.55 - drink_heal)
         return (attr_scores[0], attr_scores[1], attr_scores[2]), est_cost, used_drinks
 
     def run_lesson(
@@ -236,7 +249,6 @@ class HeuristicSurrogateEvaluator(BattleEvaluator):
         base_cost = lesson_stamina_cost(state.week, is_sp)
         actual_cost = max(1, int(round(base_cost - min(3.0, sustain * 0.35) + rng.uniform(-1.0, 1.0))))
         stamina_after = max(0, state.stamina - actual_cost)
-        # 课程目标极低，只要不是 0 体力基本都能完美通过
         passed = state.stamina >= 2 or rng.random() < 0.85
         scores = [0, 0, 0]
         scores[attr_idx] = 200 if is_sp else 120
@@ -254,15 +266,13 @@ class HeuristicSurrogateEvaluator(BattleEvaluator):
         rng: random.Random,
     ) -> StageResult:
         (e0, e1, e2), est_cost, used_drinks = self._estimate_audition_scores(state, stage_spec, use_drinks=True)
-        # 抽牌顺序随机波动 (±12%)
         noise = max(0.72, min(1.30, rng.gauss(1.0, 0.08)))
         scores = (
             int(round(e0 * noise * rng.uniform(0.94, 1.06))),
             int(round(e1 * noise * rng.uniform(0.94, 1.06))),
             int(round(e2 * noise * rng.uniform(0.94, 1.06))),
         )
-        total = sum(scores)
-        passed = total >= stage_spec.pass_score
+        passed = sum(scores) >= stage_spec.pass_score
         stamina_after = max(0, state.stamina - int(round(est_cost)))
         return StageResult(
             scores=scores,
