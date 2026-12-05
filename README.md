@@ -1,5 +1,7 @@
 # Gakumas RL — 《学园偶像大师》N.I.A MASTER 全局强化学习外层无头模拟器
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kitasa21/gakumas-rl/blob/main/notebooks/train_colab.ipynb)
+
 本项目实现面向《学园偶像大师》**N.I.A MASTER** 剧本的外层养成无头模拟器、精确数值公式、Relational Token 特征编码器、PyTorch 关系图指针网络以及 **Google Colab 一键训练管线**。
 
 ## 目录结构
