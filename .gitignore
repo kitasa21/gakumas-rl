@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+checkpoints/
+*.pt
+*.onnx
+.ipynb_checkpoints/
+.vscode/
+.idea/
