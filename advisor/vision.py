@@ -237,28 +237,42 @@ def parse_stat_value_from_text(text: str) -> Optional[int]:
     return parse_int_in_range(cleaned, 10, 2600)
 
 
-def _classify_lesson_by_button_color(rgb_arr: np.ndarray, box: Tuple[int, int, int, int]) -> Optional[str]:
-    """当自主课按钮 OCR 仅读到数字时，按按钮主体配色（粉红=Vo / 天蓝=Da / 明黄=Vi）精确归类。"""
+def _classify_action_by_button_color(rgb_arr: np.ndarray, box: Tuple[int, int, int, int]) -> Optional[str]:
+    """当行动按钮 OCR 未能清晰识出文字时，按学マス各行动按钮官方独特 HSV 色相精准归类。
+
+    实测 OpenCV Hue (0..179):
+      - 差し入れ (activity): 橘红 H=2..14 (中位 ~8)
+      - Vi 自主课: 明黄 H=18..34 (中位 ~23)
+      - 相談 (shop): 翠绿 H=48..78
+      - おでかけ (outing): 青绿/薄荷青 H=80..93 (中位 ~89)
+      - Da 自主课: 天蓝/宝蓝 H=94..120 (中位 ~98)
+      - 特別指導 (guidance): 蓝紫 H=126..152
+      - Vo 自主课: 品红粉 H=155..176 (中位 ~165)
+    """
     if not CV2_AVAILABLE:
         return None
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
     if w < 12 or h < 12:
         return None
-    # 取按钮中上部色块（避开底部白色文字区）
     patch = rgb_arr[y1 + int(h * 0.18) : y1 + int(h * 0.70), x1 + int(w * 0.15) : x2 - int(w * 0.15)]
     if patch.size == 0:
         return None
     hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
-    # 只统计高饱和度像素（过滤白字与灰阴影）
-    sat_mask = (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 90)
-    if int(np.sum(sat_mask)) < max(12, int(patch.shape[0] * patch.shape[1] * 0.12)):
+    sat_mask = (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 85)
+    if int(np.sum(sat_mask)) < max(10, int(patch.shape[0] * patch.shape[1] * 0.10)):
         return None
-    hues = hsv[:, :, 0][sat_mask]  # OpenCV Hue: 0..179
-    pink_red = float(np.mean((hues >= 155) | (hues <= 10)))
-    yellow = float(np.mean((hues >= 14) & (hues <= 36)))
-    blue = float(np.mean((hues >= 90) & (hues <= 125)))
-    best_score, best_key = max((pink_red, "lesson_vo"), (blue, "lesson_da"), (yellow, "lesson_vi"))
+    hues = hsv[:, :, 0][sat_mask]
+    scores = [
+        (float(np.mean((hues >= 155) & (hues <= 176))), "lesson_vo"),
+        (float(np.mean((hues >= 94) & (hues <= 120))), "lesson_da"),
+        (float(np.mean((hues >= 18) & (hues <= 34))), "lesson_vi"),
+        (float(np.mean((hues >= 80) & (hues <= 93))), "outing"),
+        (float(np.mean((hues >= 2) & (hues <= 14))), "activity"),
+        (float(np.mean((hues >= 48) & (hues <= 78))), "shop"),
+        (float(np.mean((hues >= 126) & (hues <= 152))), "guidance"),
+    ]
+    best_score, best_key = max(scores, key=lambda x: x[0])
     return best_key if best_score >= 0.35 else None
 
 
@@ -868,9 +882,9 @@ class SmartScreenAnalyzer:
                     atxt = self._ocr_box(rgb_arr, ad.box, pad=6)
                     raw[f"act_{bi+1}"] = atxt
                     opt_key = classify_week_action_text(atxt)
-                # 若文字只识出数字，按按钮高亮色块（粉红=Vo / 蓝=Da / 黄=Vi）兜底识别自主课
+                # 若文字只识出数字或模糊，按按钮独特配色精准归类（外出/差入れ/商谈/特指/Vo/Da/Vi）
                 if opt_key is None:
-                    opt_key = _classify_lesson_by_button_color(rgb_arr, ad.box)
+                    opt_key = _classify_action_by_button_color(rgb_arr, ad.box)
                 if opt_key and opt_key not in seen_opts:
                     seen_opts.append(opt_key)
                 if opt_key in ("lesson_vo", "lesson_da", "lesson_vi"):
@@ -881,12 +895,6 @@ class SmartScreenAnalyzer:
             if by_lbl.get("Producer Challenge: Vacation"):
                 if "rest" not in seen_opts:
                     seen_opts.append("rest")
-
-            # 若按钮框本身未检测到文字但检测到多个非 HUD 的 Vo/Da/Vi 图标，补入对应自主课
-            for idx, _icon in action_attr_anchors:
-                k = ("lesson_vo", "lesson_da", "lesson_vi")[idx]
-                if k not in seen_opts:
-                    seen_opts.append(k)
 
             visible_options = seen_opts
 
