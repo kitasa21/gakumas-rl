@@ -61,15 +61,24 @@ pip install onnxruntime rapidocr-onnxruntime pillow numpy
 ```
 > 提示：如果不安装 `onnxruntime` / `rapidocr-onnxruntime`，直接用现有 Python 也能启动悬浮窗（会自动降级为内置启发式演示 + 手动数值校准模式）。
 
-### 3. 启动悬浮窗
+### 3. 启动方式（两种 UI 任选）
+
+#### 方式 A：MFAAvalonia 现代桌面端（推荐 · SukiUI 高清 Fluent 界面）
+```powershell
+cd E:\gakumas-rl
+# 首次打包同步 mfa/ 资源与本地 Python Agent 到 mfa_dist/
+E:\conda_envs\gakumas-advisor\python.exe scripts\build_mfa_dist.py --python-exe E:\conda_envs\gakumas-advisor\python.exe
+```
+直接双击根目录的 **`启动MFAAvalonia军师.bat`** 即可启动 `MFAAvalonia.exe`：
+- 支持 **模拟器 (ADB / MuMu12)** 与 **桌面端 (DMM / Win32 FramePool 后台抓帧)**；
+- 勾选 **「实时 AI 军师（纯只读盯屏 · 零点击）」** 后点开始，AI 建议、5 分位数预测与风险预警会带配色实时输出在右侧任务日志栏，点「停止」随时结束。
+
+#### 方式 B：轻量置顶透明小窗（贴靠在游戏旁）
 ```powershell
 cd E:\gakumas-rl
 python scripts\launch_advisor.py
 ```
-常用可选参数：
-```powershell
-python scripts\launch_advisor.py --model models\nia_macro_dirA_r2_anomaly.onnx --alpha 0.92
-```
+或直接双击根目录的 **`启动AI军师.bat`**。
 
 ### 安全边界声明
 - `advisor/` 全模块 **100% 纯只读**：仅读取屏幕像素做数值识别与展示 AI 决策概率分布，不包含任何鼠标点击、模拟按键、ADB 注入、内存读取或网络抓包代码。

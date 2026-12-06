@@ -1,0 +1,168 @@
+{
+    "interface_version": 2,
+    "name": "Gakumas NIA MASTER AI 军师",
+    "version": "1.0.0",
+    "github": "https://github.com/kitasa21/gakumas-rl",
+    "license": "MIT / BSD-3-Clause (gakumas-data)",
+    "description": "## 《学园偶像大师》N.I.A MASTER 纯只读 AI 军师\n\n- **100% 纯只读安全边界**：仅通过 MaaFramework 获取画面并运行本地 YOLO + RapidOCR + ONNX 强化学习策略，**零自动点击、零模拟按键、零内存注入**。\n- **方向 A 真实打牌蒸馏策略**：本地 CPU 毫秒级输出 Top-K 行动推荐、5 分位数终局预期分、足切り/票数/钥匙扣/体力预警与 3 选 1 技能卡识别。\n- **支持多端**：支持 **MuMu12 / 安卓模拟器 (ADB)** 与 **DMM 桌面端 (Win32 FramePool)**。",
+    "welcome": "欢迎使用 Gakumas NIA MASTER 纯只读 AI 军师！\n请在上方选择你的模拟器 (ADB) 或 DMM 窗口 (Win32)，勾选「实时 AI 军师（纯只读盯屏 · 零点击）」后点击开始即可。",
+    "controller": [
+        {
+            "name": "模拟器 (ADB / MuMu12)",
+            "type": "Adb",
+            "display_short_side": 720
+        },
+        {
+            "name": "桌面端 (DMM / Win32)",
+            "type": "Win32",
+            "win32": {
+                "class_regex": ".*",
+                "window_regex": "(学マス|学園アイドルマスター|gakumas|MuMu|DMM).*",
+                "screencap": "FramePool",
+                "mouse": "Seize",
+                "keyboard": "Seize"
+            }
+        }
+    ],
+    "resource": [
+        {
+            "name": "NIA MASTER 全流派",
+            "path": [
+                "./resource"
+            ]
+        }
+    ],
+    "agent": {
+        "child_exec": "python",
+        "child_args": [
+            "-u",
+            "./agent/main.py"
+        ]
+    },
+    "task": [
+        {
+            "name": "实时 AI 军师（纯只读盯屏 · 零点击）",
+            "entry": "LiveAdvisorLoop",
+            "default_check": true,
+            "doc": "连接游戏画面后持续只读截屏，自动识别周数、三维、体力、P点、投票数、SP 标记与 3 选 1 候选卡，并在右侧日志栏实时输出 AI 推荐。点「停止」随时结束。",
+            "option": [
+                "培育流派",
+                "盯屏刷新间隔",
+                "日志刷新模式"
+            ]
+        },
+        {
+            "name": "单次截屏分析（立即给建议）",
+            "entry": "SingleShotAdvise",
+            "doc": "仅截取当前一帧游戏画面，立即输出完整 YOLO+OCR 读数与 Top-5 行动推荐后结束。",
+            "option": [
+                "培育流派"
+            ]
+        },
+        {
+            "name": "打开独立置顶悬浮窗（透明小窗）",
+            "entry": "LaunchFloatingOverlay",
+            "doc": "另开一个可贴靠在游戏旁边的置顶半透明小窗（支持手动校准、牌组追踪与 40 步撤销）。"
+        }
+    ],
+    "option": {
+        "培育流派": {
+            "type": "select",
+            "default_case": "非凡 (Anomaly SSR - 推荐)",
+            "cases": [
+                {
+                    "name": "非凡 (Anomaly SSR - 推荐)",
+                    "pipeline_override": {
+                        "AdvisorPlanCfg": {
+                            "custom_action_param": {
+                                "plan": "anomaly"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "感性 (Sense SSR)",
+                    "pipeline_override": {
+                        "AdvisorPlanCfg": {
+                            "custom_action_param": {
+                                "plan": "sense"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "理性 (Logic SSR)",
+                    "pipeline_override": {
+                        "AdvisorPlanCfg": {
+                            "custom_action_param": {
+                                "plan": "logic"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "盯屏刷新间隔": {
+            "type": "select",
+            "default_case": "标准 (1.0秒)",
+            "cases": [
+                {
+                    "name": "极速 (0.7秒)",
+                    "pipeline_override": {
+                        "AdvisorIntervalCfg": {
+                            "custom_action_param": {
+                                "interval_sec": 0.7
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "标准 (1.0秒)",
+                    "pipeline_override": {
+                        "AdvisorIntervalCfg": {
+                            "custom_action_param": {
+                                "interval_sec": 1.0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "省电 (2.0秒)",
+                    "pipeline_override": {
+                        "AdvisorIntervalCfg": {
+                            "custom_action_param": {
+                                "interval_sec": 2.0
+                            }
+                        }
+                    }
+                }
+            ]
+        },
+        "日志刷新模式": {
+            "type": "select",
+            "default_case": "仅画面变化时刷新（推荐）",
+            "cases": [
+                {
+                    "name": "仅画面变化时刷新（推荐）",
+                    "pipeline_override": {
+                        "AdvisorRefreshCfg": {
+                            "custom_action_param": {
+                                "only_on_change": true
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "每次轮询都输出（调试用）",
+                    "pipeline_override": {
+                        "AdvisorRefreshCfg": {
+                            "custom_action_param": {
+                                "only_on_change": false
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}

@@ -1,0 +1,49 @@
+{
+    "AdvisorPlanCfg": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "custom_action_param": {
+            "plan": "anomaly"
+        }
+    },
+    "AdvisorIntervalCfg": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "custom_action_param": {
+            "interval_sec": 1.0
+        }
+    },
+    "AdvisorRefreshCfg": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "custom_action_param": {
+            "only_on_change": true
+        }
+    },
+    "AdvisorEmitLog": {
+        "recognition": "DirectHit",
+        "action": "DoNothing"
+    },
+    "LiveAdvisorLoop": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "gakumas_live_advisor",
+        "custom_action_param": {
+            "mode": "loop"
+        }
+    },
+    "SingleShotAdvise": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "gakumas_live_advisor",
+        "custom_action_param": {
+            "mode": "once"
+        }
+    },
+    "LaunchFloatingOverlay": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "gakumas_launch_overlay",
+        "custom_action_param": {}
+    }
+}

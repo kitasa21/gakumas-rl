@@ -358,6 +358,30 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         self.assertEqual(adv.state.phase, Phase.CARD_DRAFT)
         self.assertEqual(len(adv.state.ctx["candidates"]), 3)
 
+    def test_mfa_avalonia_interface_and_agent_files(self) -> None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in (
+            ("mfa", "agent", "main.py"),
+            ("mfa", "agent", "advisor_agent.py"),
+            ("scripts", "build_mfa_dist.py"),
+        ):
+            py_compile.compile(os.path.join(root, *rel), doraise=True)
+
+        with open(os.path.join(root, "mfa", "interface.json"), "r", encoding="utf-8") as fh:
+            iface = json.load(fh)
+        self.assertEqual(iface["interface_version"], 2)
+        self.assertGreaterEqual(len(iface["controller"]), 2)
+        self.assertGreaterEqual(len(iface["task"]), 3)
+
+        with open(
+            os.path.join(root, "mfa", "resource", "pipeline", "advisor_tasks.json"),
+            "r",
+            encoding="utf-8",
+        ) as fh:
+            pipe = json.load(fh)
+        for task in iface["task"]:
+            self.assertIn(task["entry"], pipe)
+
 
 if __name__ == "__main__":
     unittest.main()

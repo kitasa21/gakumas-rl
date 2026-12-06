@@ -3,6 +3,7 @@ __pycache__/
 *$py.class
 .pytest_cache/
 checkpoints/
+mfa_dist/
 *.pt
 *.onnx
 models/*_meta.json
