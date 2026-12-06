@@ -95,11 +95,35 @@ def _parse_bonus(val: Any, default: float) -> float:
         return default
 
 
-def _default_ssr_for_plan(advisor: LiveProduceAdvisor, plan: str) -> int:
+def _pick_p_idol_for(advisor: LiveProduceAdvisor, idol_id: int, plan: str) -> int:
+    """按选定角色 (idol_id 1..14) + 流派 (anomaly/sense/logic) 精确挑选官方 SSR P 偶像卡 ID。"""
+    # 1) 精确匹配：同角色 + 同流派 + SSR
+    for pid, spec in advisor.catalog.p_idols.items():
+        if spec.idol_id == idol_id and spec.plan == plan and spec.rarity == "SSR":
+            return pid
+    # 2) 同角色 + 同流派（任意稀有度）
+    for pid, spec in advisor.catalog.p_idols.items():
+        if spec.idol_id == idol_id and spec.plan == plan:
+            return pid
+    # 3) 同角色任意 SSR（若该角色暂无对应流派卡）
+    for pid, spec in advisor.catalog.p_idols.items():
+        if spec.idol_id == idol_id and spec.rarity == "SSR":
+            return pid
+    # 4) 兜底：同流派首个 SSR
     for pid, spec in advisor.catalog.p_idols.items():
         if spec.plan == plan and spec.rarity == "SSR":
             return pid
     return advisor.state.config.p_idol_id
+
+
+def _format_param_order_cn(order: Tuple[int, int, int], balance: str) -> str:
+    """将 (Vo_rank, Da_rank, Vi_rank) 格式化为如 'Vo(主) > Da(次) > Vi(副) [偏科]'。"""
+    names = ("Vo", "Da", "Vi")
+    ranked = sorted(range(3), key=lambda i: order[i])
+    tags = ("主", "次", "副")
+    expr = " > ".join(f"{names[idx]}({tags[pos]})" for pos, idx in enumerate(ranked))
+    bal_cn = "偏科" if balance == "skew" else "均衡"
+    return f"{expr} [{bal_cn}]"
 
 
 def format_advice_block(reading: VisionReading, adv: AdvisorOutput, week: int, phase: Phase) -> str:
@@ -137,12 +161,19 @@ class _SharedAdvisorRuntime:
         self.yolo_onnx = discover_yolo_producer_onnx(self.root)
         self.advisor = LiveProduceAdvisor(p_idol_id=-1, onnx_path=self.policy_onnx)
         self.analyzer = SmartScreenAnalyzer(catalog=self.advisor.catalog, yolo_onnx_path=self.yolo_onnx)
-        self.current_plan = self.advisor.state.config.plan
+        self.current_idol_id: int = self.advisor.catalog.p_idols[self.advisor.state.config.p_idol_id].idol_id
+        self.current_plan: str = self.advisor.state.config.plan
 
-    def ensure_plan(self, plan: str, param_bonuses: Optional[Tuple[float, float, float]] = None) -> None:
-        if plan and plan != self.current_plan:
-            pid = _default_ssr_for_plan(self.advisor, plan)
+    def ensure_idol_and_plan(
+        self,
+        idol_id: int,
+        plan: str,
+        param_bonuses: Optional[Tuple[float, float, float]] = None,
+    ) -> None:
+        if idol_id != self.current_idol_id or (plan and plan != self.current_plan):
+            pid = _pick_p_idol_for(self.advisor, idol_id, plan)
             self.advisor.new_run(p_idol_id=pid)
+            self.current_idol_id = self.advisor.catalog.p_idols[pid].idol_id
             self.current_plan = self.advisor.state.config.plan
         if param_bonuses is not None:
             self.advisor.state.config.param_bonuses = param_bonuses
@@ -170,6 +201,7 @@ class GakumasLiveAdvisorAction(CustomAction):
     ) -> CustomAction.RunResult:
         raw_param = json.loads(argv.custom_action_param or "{}") or {}
         mode = str(raw_param.get("mode", "loop"))
+        idol_id = int(_read_cfg_node_param(context, "AdvisorIdolCfg", "idol_id", 1))
         plan = str(_read_cfg_node_param(context, "AdvisorPlanCfg", "plan", raw_param.get("plan", "anomaly")))
         vo_b = _parse_bonus(_read_cfg_node_param(context, "AdvisorBonusCfg", "vo_bonus", "18.0"), 18.0)
         da_b = _parse_bonus(_read_cfg_node_param(context, "AdvisorBonusCfg", "da_bonus", "26.0"), 26.0)
@@ -179,12 +211,16 @@ class GakumasLiveAdvisorAction(CustomAction):
         only_on_change = bool(_read_cfg_node_param(context, "AdvisorRefreshCfg", "only_on_change", True))
 
         rt = get_runtime()
-        rt.ensure_plan(plan, param_bonuses=bonuses)
+        rt.ensure_idol_and_plan(idol_id=idol_id, plan=plan, param_bonuses=bonuses)
         rt.analyzer.reset_debounce()
 
+        cfg = rt.advisor.state.config
+        order_str = _format_param_order_cn(cfg.param_order, cfg.balance)
         cap_flags = (
-            f"策略: {rt.advisor.backend_status} | "
+            f"偶像: {cfg.idol_name} | "
+            f"三维需求: {order_str} | "
             f"三维加成: Vo+{vo_b:.1f}% Da+{da_b:.1f}% Vi+{vi_b:.1f}% | "
+            f"策略: {rt.advisor.backend_status} | "
             f"YOLO: {'✓' if rt.analyzer.yolo_available else '✗'} | "
             f"OCR: {'✓' if rt.analyzer.ocr_available else '✗'}"
         )

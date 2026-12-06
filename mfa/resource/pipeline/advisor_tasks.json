@@ -1,4 +1,11 @@
 {
+    "AdvisorIdolCfg": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "custom_action_param": {
+            "idol_id": 1
+        }
+    },
     "AdvisorPlanCfg": {
         "recognition": "DirectHit",
         "action": "DoNothing",

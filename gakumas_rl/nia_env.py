@@ -207,12 +207,14 @@ class NIAEnv:
     def next_audition_spec(self, state: Optional[NIAState] = None) -> AuditionStageSpec:
         s = state or self.state
         assert s is not None
+        order = s.config.param_order
         for aud_week in (9, 17, 26):
             if s.week <= aud_week:
                 tiers = AUDITION_TIERS_BY_WEEK[aud_week]
                 unlocked = [t for t in tiers if s.votes >= t.min_votes]
-                return unlocked[-1] if unlocked else tiers[0]
-        return AUDITION_TIERS_BY_WEEK[26][-1]
+                chosen = unlocked[-1] if unlocked else tiers[0]
+                return chosen.for_param_order(order)
+        return AUDITION_TIERS_BY_WEEK[26][-1].for_param_order(order)
 
     def _card_guidance_options(self, s: NIAState, card: CardInstance) -> List[Dict[str, Any]]:
         """返回某张牌在特别指导中当前买得起的真实操作（未强化卡可强化，+ 卡可附加真实定制词条）。"""
@@ -800,7 +802,8 @@ class NIAEnv:
         sched = NIA_MASTER_WEEK_SCHEDULE[s.week]
         if s.week in AUDITION_TIERS_BY_WEEK:
             s.phase = Phase.AUDITION_TIER
-            s.ctx = {"tiers": AUDITION_TIERS_BY_WEEK[s.week]}
+            order = s.config.param_order
+            s.ctx = {"tiers": tuple(t.for_param_order(order) for t in AUDITION_TIERS_BY_WEEK[s.week])}
             return
         s.phase = Phase.WEEK_ACTION
         sp_flags = {

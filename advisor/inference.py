@@ -437,8 +437,10 @@ class LiveProduceAdvisor:
         warns: List[str] = []
         next_aud = self.env.next_audition_spec(s)
         attr_names = ("Vo", "Da", "Vi")
+        rank_tag = {1: "主", 2: "次", 3: "副"}
+        order = s.config.param_order
         gaps = [
-            f"{attr_names[i]} 差 {next_aud.criteria[i] - s.params[i]}"
+            f"{attr_names[i]}({rank_tag.get(order[i], '')}) 差 {next_aud.criteria[i] - s.params[i]}"
             for i in range(3)
             if s.params[i] < next_aud.criteria[i]
         ]

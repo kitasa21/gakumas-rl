@@ -390,6 +390,8 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         self.assertEqual(iface["interface_version"], 2)
         self.assertGreaterEqual(len(iface["controller"]), 2)
         self.assertGreaterEqual(len(iface["task"]), 3)
+        self.assertIn("培育偶像", iface["option"])
+        self.assertEqual(len(iface["option"]["培育偶像"]["cases"]), 14)
         self.assertIn("三维属性加成(%)", iface["option"])
         self.assertEqual(iface["option"]["三维属性加成(%)"]["type"], "input")
 
@@ -399,9 +401,29 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
             encoding="utf-8",
         ) as fh:
             pipe = json.load(fh)
+        self.assertIn("AdvisorIdolCfg", pipe)
         self.assertIn("AdvisorBonusCfg", pipe)
         for task in iface["task"]:
             self.assertIn(task["entry"], pipe)
+
+        # 验证不同偶像的试镜三维足切り基准自动按其官方流行顺位重排
+        env_temari = NIAEnv(config=RunConfig(p_idol_id=20))  # 月村手毬: Vo > Da > Vi (1,2,3)
+        env_temari.reset(seed=1)
+        c_temari = env_temari.next_audition_spec().criteria
+        self.assertGreater(c_temari[0], c_temari[1])
+        self.assertGreater(c_temari[1], c_temari[2])
+
+        env_saki = NIAEnv(config=RunConfig(p_idol_id=19))  # 花海咲季: Vi > Da > Vo (3,2,1)
+        env_saki.reset(seed=1)
+        c_saki = env_saki.next_audition_spec().criteria
+        self.assertGreater(c_saki[2], c_saki[1])
+        self.assertGreater(c_saki[1], c_saki[0])
+
+        env_kotone = NIAEnv(config=RunConfig(p_idol_id=21))  # 藤田ことね: Da > Vi > Vo (3,1,2)
+        env_kotone.reset(seed=1)
+        c_kotone = env_kotone.next_audition_spec().criteria
+        self.assertGreater(c_kotone[1], c_kotone[2])
+        self.assertGreater(c_kotone[2], c_kotone[0])
 
 
 if __name__ == "__main__":

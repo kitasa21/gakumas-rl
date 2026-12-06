@@ -19,6 +19,27 @@ class AuditionStageSpec:
     turn_count: int
     stamina_cost: int
 
+    def for_param_order(self, param_order: Tuple[int, int, int]) -> "AuditionStageSpec":
+        """将试镜三维审查基准按角色流行顺位 (1=主属性/最高, 2=次属性, 3=副属性/最低) 映射到 [Vo, Da, Vi]。"""
+        hi, mid, lo = sorted(self.criteria, reverse=True)
+        rank_to_val = {1: hi, 2: mid, 3: lo}
+        aligned = (
+            rank_to_val.get(param_order[0], mid),
+            rank_to_val.get(param_order[1], mid),
+            rank_to_val.get(param_order[2], mid),
+        )
+        if aligned == self.criteria:
+            return self
+        return AuditionStageSpec(
+            stage_key=self.stage_key,
+            display_name=self.display_name,
+            min_votes=self.min_votes,
+            pass_score=self.pass_score,
+            criteria=aligned,
+            turn_count=self.turn_count,
+            stamina_cost=self.stamina_cost,
+        )
+
 
 @dataclass
 class DomainRandomizationConfig:

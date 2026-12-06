@@ -46,6 +46,7 @@
             "default_check": true,
             "doc": "连接游戏画面后持续只读截屏，自动识别周数、三维、体力、P点、投票数、SP 标记与 3 选 1 候选卡，并在右侧日志栏实时输出 AI 推荐。点「停止」随时结束。",
             "option": [
+                "培育偶像",
                 "培育流派",
                 "三维属性加成(%)",
                 "盯屏刷新间隔",
@@ -57,6 +58,7 @@
             "entry": "SingleShotAdvise",
             "doc": "仅截取当前一帧游戏画面，立即输出完整 YOLO+OCR 读数与 Top-5 行动推荐后结束。",
             "option": [
+                "培育偶像",
                 "培育流派",
                 "三维属性加成(%)"
             ]
@@ -68,6 +70,70 @@
         }
     ],
     "option": {
+        "培育偶像": {
+            "type": "select",
+            "label": "培育偶像（自动匹配三维需求顺位）",
+            "description": "选择本局培育的角色后，AI 会自动对齐她的官方 1st/2nd/3rd 三维需求顺位、均衡/偏科成长型、固有卡与试镜足切り基准。",
+            "default_case": "花海 咲季 [Vi > Da > Vo · 均衡]",
+            "cases": [
+                {
+                    "name": "花海 咲季 [Vi > Da > Vo · 均衡]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 1 } } }
+                },
+                {
+                    "name": "月村 手毬 [Vo > Da > Vi · 偏科]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 2 } } }
+                },
+                {
+                    "name": "藤田 ことね [Da > Vi > Vo · 偏科]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 3 } } }
+                },
+                {
+                    "name": "有村 麻央 [Vo > Vi > Da · 偏科]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 4 } } }
+                },
+                {
+                    "name": "葛城 リーリヤ [Vi > Da > Vo · 均衡]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 5 } } }
+                },
+                {
+                    "name": "倉本 千奈 [Da > Vi > Vo · 偏科]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 6 } } }
+                },
+                {
+                    "name": "紫雲 清夏 [Da > Vi > Vo · 偏科]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 7 } } }
+                },
+                {
+                    "name": "篠澤 広 [Vo > Da > Vi · 均衡]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 8 } } }
+                },
+                {
+                    "name": "姫崎 莉波 [Vi > Da > Vo · 均衡]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 9 } } }
+                },
+                {
+                    "name": "花海 佑芽 [Da > Vo > Vi · 均衡]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 10 } } }
+                },
+                {
+                    "name": "十王 星南 [Vi > Vo > Da · 均衡]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 11 } } }
+                },
+                {
+                    "name": "秦谷 美鈴 [Vo > Vi > Da · 偏科]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 12 } } }
+                },
+                {
+                    "name": "雨夜 燕 [Da > Vo > Vi · 偏科]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 13 } } }
+                },
+                {
+                    "name": "根緒 亜紗里 [Vo > Da > Vi · 均衡]",
+                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 14 } } }
+                }
+            ]
+        },
         "三维属性加成(%)": {
             "type": "input",
             "label": "三维属性加成 (%)",
