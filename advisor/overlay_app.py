@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import glob
 import os
+import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Tuple
@@ -72,6 +74,26 @@ def _tcl_safe(text: str) -> str:
     return "".join(ch for ch in text if ord(ch) <= 0xFFFF)
 
 
+def enable_windows_hidpi() -> float:
+    """在创建 Tk 窗口前开启 Windows 原生高分屏 DPI 感知，彻底消除 125%/150%/200% 缩放模糊。"""
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+    try:
+        dpi = int(ctypes.windll.user32.GetDpiForSystem())
+        if dpi >= 96:
+            return float(dpi) / 96.0
+    except Exception:
+        pass
+    return 1.0
+
+
 def discover_default_onnx(project_root: Optional[str] = None) -> Optional[str]:
     """自动扫描 E:\\gakumas-rl\\models 目录，优先选用最新修改的 .onnx 模型。"""
     root = project_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -120,9 +142,15 @@ class AdvisorOverlayApp:
 
     # ------------------------------------------------------------------ 窗口与主题初始化
     def _configure_window(self, alpha: float) -> None:
+        self._dpi_scale = enable_windows_hidpi()
+        s = self._dpi_scale
+        self._wrap_px = int(round(390 * s))
+        win_w = int(round(440 * s))
+        screen_h = self.root.winfo_screenheight() or 1080
+        win_h = min(int(round(860 * s)), max(600, screen_h - 80))
         self.root.title("Gakumas NIA MASTER · 只读 AI 军师")
-        self.root.geometry("430x840+24+24")
-        self.root.minsize(390, 620)
+        self.root.geometry(f"{win_w}x{win_h}+24+24")
+        self.root.minsize(int(round(400 * s)), int(round(580 * s)))
         self.root.configure(bg=BG_MAIN)
         self.topmost_var = tk.BooleanVar(value=True)
         self.alpha_var = tk.DoubleVar(value=max(0.65, min(1.0, float(alpha))))
@@ -376,7 +404,7 @@ class AdvisorOverlayApp:
             bg=BG_CARD,
             fg=FG_MUTED,
             font=("Microsoft YaHei UI", 8),
-            wraplength=385,
+            wraplength=self._wrap_px,
             justify=tk.LEFT,
         )
         self.capture_status_lbl.pack(anchor="w", pady=(5, 0))
@@ -392,7 +420,7 @@ class AdvisorOverlayApp:
         left.pack(side=tk.LEFT)
         tk.Label(
             left,
-            text="预计最终评价分（中位 50%）",
+            text="AI 局面终局预期分（中位 50%，含过关风险）",
             bg=BG_CARD,
             fg=FG_MUTED,
             font=("Microsoft YaHei UI", 8),
@@ -625,7 +653,7 @@ class AdvisorOverlayApp:
             bg=BG_CARD,
             fg=ACCENT_GOLD,
             font=("Microsoft YaHei UI", 8),
-            wraplength=375,
+            wraplength=self._wrap_px,
             justify=tk.LEFT,
         )
         self.drinks_lbl.pack(anchor="w", pady=(0, 5))
@@ -689,7 +717,7 @@ class AdvisorOverlayApp:
                 bg=BG_CARD,
                 fg=col,
                 font=("Microsoft YaHei UI", 8),
-                wraplength=385,
+                wraplength=self._wrap_px,
                 justify=tk.LEFT,
                 anchor="w",
             ).pack(fill=tk.X, pady=1)
@@ -766,11 +794,12 @@ class AdvisorOverlayApp:
                 )
                 lbl_pct.pack(side=tk.RIGHT)
 
-                bar = tk.Canvas(row, height=5, bg="#101521", highlightthickness=0, cursor="hand2")
+                bar_h = max(5, int(round(5 * self._dpi_scale)))
+                bar = tk.Canvas(row, height=bar_h, bg="#101521", highlightthickness=0, cursor="hand2")
                 bar.pack(fill=tk.X, pady=(4, 0))
-                bar_w = max(2, int(round(360.0 * min(1.0, max(0.0, act.prob)))))
+                bar_w = max(2, int(round(370.0 * self._dpi_scale * min(1.0, max(0.0, act.prob)))))
                 bar_color = ACCENT_GOLD if is_top else (ACCENT_CYAN if rank_i == 1 else "#5B739E")
-                bar.create_rectangle(0, 0, bar_w, 5, fill=bar_color, outline="")
+                bar.create_rectangle(0, 0, bar_w, bar_h, fill=bar_color, outline="")
 
                 action_idx = act.index
                 for widget in (row, top_line, lbl_text, lbl_pct, bar):
@@ -988,6 +1017,7 @@ def run_overlay(
     p_idol_id: Optional[int] = None,
     alpha: float = 0.94,
 ) -> None:
+    enable_windows_hidpi()
     root = tk.Tk()
     AdvisorOverlayApp(root, onnx_path=onnx_path, p_idol_id=p_idol_id, alpha=alpha)
     root.mainloop()
