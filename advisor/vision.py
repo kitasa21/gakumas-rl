@@ -246,7 +246,7 @@ def _classify_action_by_button_color(rgb_arr: np.ndarray, box: Tuple[int, int, i
       - 相談 (shop): 翠绿 H=48..78
       - おでかけ (outing): 青绿/薄荷青 H=80..93 (中位 ~89)
       - Da 自主课: 天蓝/宝蓝 H=94..120 (中位 ~98)
-      - 特別指導 (guidance): 蓝紫 H=126..152
+      - 営業 (work): 薰衣草紫 H=124..152 (中位 ~131)
       - Vo 自主课: 品红粉 H=155..176 (中位 ~165)
     """
     if not CV2_AVAILABLE:
@@ -259,7 +259,7 @@ def _classify_action_by_button_color(rgb_arr: np.ndarray, box: Tuple[int, int, i
     if patch.size == 0:
         return None
     hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
-    sat_mask = (hsv[:, :, 1] >= 80) & (hsv[:, :, 2] >= 85)
+    sat_mask = (hsv[:, :, 1] >= 70) & (hsv[:, :, 2] >= 80)
     if int(np.sum(sat_mask)) < max(10, int(patch.shape[0] * patch.shape[1] * 0.10)):
         return None
     hues = hsv[:, :, 0][sat_mask]
@@ -270,7 +270,7 @@ def _classify_action_by_button_color(rgb_arr: np.ndarray, box: Tuple[int, int, i
         (float(np.mean((hues >= 80) & (hues <= 93))), "outing"),
         (float(np.mean((hues >= 2) & (hues <= 14))), "activity"),
         (float(np.mean((hues >= 48) & (hues <= 78))), "shop"),
-        (float(np.mean((hues >= 126) & (hues <= 152))), "guidance"),
+        (float(np.mean((hues >= 124) & (hues <= 152))), "work"),
     ]
     best_score, best_key = max(scores, key=lambda x: x[0])
     return best_key if best_score >= 0.35 else None
@@ -877,12 +877,22 @@ class SmartScreenAnalyzer:
                     ):
                         opt_key = ("lesson_vo", "lesson_da", "lesson_vi")[idx]
                         break
-                # OCR 按钮文本（识别 営業/おでかけ/相談/特別指導/差し入れ/Vo/Da/Vi 与体力消耗）
+                # 优先 OCR 按钮底部文字条（更干净地识别 営業/特別指導/相談/おでかけ/差し入れ/Vo/Da/Vi）
                 if opt_key is None:
-                    atxt = self._ocr_box(rgb_arr, ad.box, pad=6)
-                    raw[f"act_{bi+1}"] = atxt
+                    bot_box = (
+                        max(0, ad.box[0] - 4),
+                        ad.box[1] + int(ad.height * 0.65),
+                        min(w, ad.box[2] + 4),
+                        min(h, ad.box[3] + 6),
+                    )
+                    atxt = self._ocr_box(rgb_arr, bot_box, pad=4)
                     opt_key = classify_week_action_text(atxt)
-                # 若文字只识出数字或模糊，按按钮独特配色精准归类（外出/差入れ/商谈/特指/Vo/Da/Vi）
+                    if opt_key is None:
+                        full_atxt = self._ocr_box(rgb_arr, ad.box, pad=6)
+                        atxt = (atxt + "\n" + full_atxt).strip()
+                        opt_key = classify_week_action_text(full_atxt)
+                    raw[f"act_{bi+1}"] = atxt
+                # 若文字仍模糊，按按钮独特配色精准归类（营业/外出/差入れ/商谈/Vo/Da/Vi）
                 if opt_key is None:
                     opt_key = _classify_action_by_button_color(rgb_arr, ad.box)
                 if opt_key and opt_key not in seen_opts:
