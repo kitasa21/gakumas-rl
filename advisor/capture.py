@@ -202,8 +202,8 @@ def normalize_portrait_720x1280(img: Any) -> Any:
 
 # ---------------------------------------------------------------------- 纯文本解析工具（便于单测）
 def parse_stamina_text(text: str) -> Tuple[Optional[int], Optional[int]]:
-    """从 OCR 字符串中解析 '当前体力/最大体力'，如 '34 / 46'。"""
-    cleaned = text.replace(" ", "").replace("｜", "/").replace("|", "/")
+    """从 OCR 字符串中解析 '当前体力/最大体力'，如 '34 / 46' 或 '32\\n/32'。"""
+    cleaned = re.sub(r"\s+", "", text or "").replace("｜", "/").replace("|", "/")
     m = re.search(r"(\d{1,3})/(\d{1,3})", cleaned)
     if not m:
         return None, None

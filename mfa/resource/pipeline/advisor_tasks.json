@@ -2,21 +2,21 @@
     "AdvisorIdolCfg": {
         "recognition": "DirectHit",
         "action": "DoNothing",
-        "custom_action_param": {
+        "attach": {
             "idol_id": 1
         }
     },
     "AdvisorPlanCfg": {
         "recognition": "DirectHit",
         "action": "DoNothing",
-        "custom_action_param": {
+        "attach": {
             "plan": "anomaly"
         }
     },
     "AdvisorBonusCfg": {
         "recognition": "DirectHit",
         "action": "DoNothing",
-        "custom_action_param": {
+        "attach": {
             "vo_bonus": "18.0",
             "da_bonus": "26.0",
             "vi_bonus": "22.0"
@@ -25,14 +25,14 @@
     "AdvisorIntervalCfg": {
         "recognition": "DirectHit",
         "action": "DoNothing",
-        "custom_action_param": {
+        "attach": {
             "interval_sec": 1.0
         }
     },
     "AdvisorRefreshCfg": {
         "recognition": "DirectHit",
         "action": "DoNothing",
-        "custom_action_param": {
+        "attach": {
             "only_on_change": true
         }
     },

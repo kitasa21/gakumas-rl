@@ -76,12 +76,21 @@ def _emit_mfa_log(context: Context, message: str) -> None:
 
 
 def _read_cfg_node_param(context: Context, node_name: str, key: str, default: Any) -> Any:
+    """从 MaaFramework v5 节点的 attach 字段（优先）或 action.param.custom_action_param 读取配置。"""
     try:
         data = context.get_node_data(node_name)
         if isinstance(data, dict):
-            cap = data.get("custom_action_param")
-            if isinstance(cap, dict) and key in cap:
-                return cap[key]
+            attach = data.get("attach")
+            if isinstance(attach, dict) and key in attach:
+                return attach[key]
+            act = data.get("action")
+            if isinstance(act, dict):
+                cap = (act.get("param") or {}).get("custom_action_param")
+                if isinstance(cap, dict) and key in cap:
+                    return cap[key]
+            cap_top = data.get("custom_action_param")
+            if isinstance(cap_top, dict) and key in cap_top:
+                return cap_top[key]
     except Exception:
         pass
     return default

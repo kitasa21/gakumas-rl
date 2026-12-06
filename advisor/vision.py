@@ -144,6 +144,7 @@ class VisionReading:
     max_stamina: Optional[int] = None
     p_points: Optional[int] = None
     params: Optional[Tuple[int, int, int]] = None
+    param_bonuses: Optional[Tuple[float, float, float]] = None
     votes: Optional[int] = None
     sp_flags: Optional[Tuple[bool, bool, bool]] = None
     visible_options: List[str] = field(default_factory=list)
@@ -182,13 +183,14 @@ def parse_week_from_text(
         if 1 <= w <= 26:
             return w, max(0, 26 - w)
 
-    # 2) 游戏内常见格式："あと X 週" / "残り X 週"
-    m_rem = re.search(r"(?:あと|残り|残)\s*(\d{1,2})\s*[週周]?", norm)
+    # 2) 游戏内常见格式："あと X 週" / "残り X 週"（兼容 OCR 将 "週" 误识为 "周/调/調"）
+    m_rem = re.search(r"(?:あと|残り|残)\s*(\d{1,2})\s*[週周调調]?", norm)
     if not m_rem:
-        m_rem = re.search(r"(\d{1,2})\s*[週周]", norm)
+        m_rem = re.search(r"(\d{1,2})\s*[週周调調]", norm)
     if not m_rem and allow_bare_int:
-        # YOLO 进度框有时只框到纯数字 "8"（上方“残り/週”字太小未识出）
-        m_rem = re.search(r"\b(\d{1,2})\b", norm)
+        # 剔除形如 "1次/2次/3次" 的场次编号，避免误把场次当剩余周数
+        stripped_stage = re.sub(r"\d+\s*次", " ", norm)
+        m_rem = re.search(r"\b(\d{1,2})\b", stripped_stage)
     if not m_rem:
         return None, None
     rem = int(m_rem.group(1))
@@ -200,10 +202,10 @@ def parse_week_from_text(
         target_aud = 9
     elif any(k in low for k in ("二次", "2次", "galaxy", "quartet", "ギャラクシー", "カルテット")):
         target_aud = 17
-    elif any(k in low for k in ("最終", "finale", "フィナーレ", "3次", "三次")):
+    elif any(k in low for k in ("最終", "finale", "フィナーレ")):
         target_aud = 26
     else:
-        # 根据当前追踪阶段推算距离下一次试镜的目标周
+        # 根据当前追踪阶段推算距离下一次试镜的目标周（容错 OCR 把 "1次" 误读成 "3次"）
         if current_week <= 9 and rem <= 9:
             target_aud = 9
         elif current_week <= 17 and rem <= 8:
@@ -213,6 +215,71 @@ def parse_week_from_text(
 
     inferred_week = max(1, min(26, target_aud - rem))
     return inferred_week, rem
+
+
+def parse_bonus_pct_from_text(text: str) -> Optional[float]:
+    """从属性栏 OCR 文本（如 '118\\n/2600\\n51.0%'）中提取三维加成百分比。"""
+    norm = unicodedata.normalize("NFKC", text or "")
+    m = re.search(r"(\d{1,3}(?:\.\d+)?)\s*%", norm)
+    if not m:
+        return None
+    val = float(m.group(1))
+    if 0.0 <= val <= 200.0:
+        return val
+    return None
+
+
+def parse_stat_value_from_text(text: str) -> Optional[int]:
+    """从属性栏 OCR 文本（如 '118\\n/2600\\n51.0%'）中精准提取当前三维，剔除上限 /2600 与 % 加成。"""
+    norm = unicodedata.normalize("NFKC", text or "")
+    cleaned = re.sub(r"/\s*\d+", " ", norm)
+    cleaned = re.sub(r"\d+(?:\.\d+)?\s*%", " ", cleaned)
+    return parse_int_in_range(cleaned, 10, 2600)
+
+
+def _classify_lesson_by_button_color(rgb_arr: np.ndarray, box: Tuple[int, int, int, int]) -> Optional[str]:
+    """当自主课按钮 OCR 仅读到数字时，按按钮主体配色（粉红=Vo / 天蓝=Da / 明黄=Vi）精确归类。"""
+    if not CV2_AVAILABLE:
+        return None
+    x1, y1, x2, y2 = box
+    w, h = x2 - x1, y2 - y1
+    if w < 12 or h < 12:
+        return None
+    # 取按钮中上部色块（避开底部白色文字区）
+    patch = rgb_arr[y1 + int(h * 0.18) : y1 + int(h * 0.70), x1 + int(w * 0.15) : x2 - int(w * 0.15)]
+    if patch.size == 0:
+        return None
+    hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
+    # 只统计高饱和度像素（过滤白字与灰阴影）
+    sat_mask = (hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 90)
+    if int(np.sum(sat_mask)) < max(12, int(patch.shape[0] * patch.shape[1] * 0.12)):
+        return None
+    hues = hsv[:, :, 0][sat_mask]  # OpenCV Hue: 0..179
+    pink_red = float(np.mean((hues >= 155) | (hues <= 10)))
+    yellow = float(np.mean((hues >= 14) & (hues <= 36)))
+    blue = float(np.mean((hues >= 90) & (hues <= 125)))
+    best_score, best_key = max((pink_red, "lesson_vo"), (blue, "lesson_da"), (yellow, "lesson_vi"))
+    return best_key if best_score >= 0.35 else None
+
+
+def _has_sp_badge_on_button(rgb_arr: np.ndarray, box: Tuple[int, int, int, int]) -> bool:
+    """检测自主课按钮左上角向外突出的紫青彩虹 SP 徽章（严格避开 Da 按钮蓝色主体）。"""
+    if not CV2_AVAILABLE:
+        return False
+    ih, iw = rgb_arr.shape[:2]
+    x1, y1, x2, y2 = box
+    bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+    # SP 徽章主体突出在按钮左上角边缘上方
+    rx1 = max(0, x1 - int(bw * 0.14))
+    ry1 = max(0, y1 - int(bh * 0.24))
+    rx2 = min(iw, x1 + int(bw * 0.34))
+    ry2 = min(ih, y1 + int(bh * 0.09))
+    patch = rgb_arr[ry1:ry2, rx1:rx2]
+    if patch.size == 0:
+        return False
+    hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
+    sp_violet = (hsv[:, :, 0] >= 124) & (hsv[:, :, 0] <= 158) & (hsv[:, :, 1] >= 60) & (hsv[:, :, 2] >= 90)
+    return float(np.mean(sp_violet)) >= 0.065
 
 
 def classify_week_action_text(text: str) -> Optional[str]:
@@ -683,28 +750,36 @@ class SmartScreenAnalyzer:
             if week is None:
                 week, rem_weeks = parse_week_from_text(txt, current_week=current_week)
 
-        # 3) Vo / Da / Vi 三维识别（区分布局底部的属性栏 vs 自主课图标）
+        # 3) Vo / Da / Vi 三维与局内 % 加成同步识别
         attr_vals: List[Optional[int]] = [None, None, None]
+        attr_bonuses: List[Optional[float]] = [None, None, None]
         attr_hud_boxes: List[Optional[Detection]] = [None, None, None]
         for idx, lbl in enumerate(("Vocal", "Dance", "Visual")):
             cands = by_lbl.get(lbl, [])
             best_val: Optional[int] = None
+            best_bonus: Optional[float] = None
             best_det: Optional[Detection] = None
             for d in cands:
-                # 稍微向右和向下扩展框，兼容只框住图标的情况
-                ex = (d.box[0], d.box[1], min(w, d.box[2] + int(d.width * 0.9)), min(h, d.box[3] + int(d.height * 0.6)))
-                txt = self._ocr_box(rgb_arr, ex, pad=6)
-                val = parse_int_in_range(txt, 20, 2600)
+                # YOLO 的 Vocal/Dance/Visual 框本身已完整包含「当前值 + /2600 + XX.X%」三行
+                txt = self._ocr_box(rgb_arr, d.box, pad=8)
+                val = parse_stat_value_from_text(txt)
                 if val is not None:
                     raw[lbl.lower()] = txt
                     best_val = val
+                    best_bonus = parse_bonus_pct_from_text(txt)
                     best_det = d
                     break
             attr_vals[idx] = best_val
+            attr_bonuses[idx] = best_bonus
             attr_hud_boxes[idx] = best_det
         params = (
             (attr_vals[0], attr_vals[1], attr_vals[2])
             if (attr_vals[0] is not None and attr_vals[1] is not None and attr_vals[2] is not None)
+            else None
+        )
+        param_bonuses = (
+            (attr_bonuses[0], attr_bonuses[1], attr_bonuses[2])
+            if (attr_bonuses[0] is not None and attr_bonuses[1] is not None and attr_bonuses[2] is not None)
             else None
         )
 
@@ -776,8 +851,10 @@ class SmartScreenAnalyzer:
 
             # 先解析每个 Producer Challenge: Action 按钮（按从左到右）
             act_boxes = sorted(by_lbl.get("Producer Challenge: Action", []), key=lambda d: d.cx)
+            lesson_btn_boxes: Dict[int, Tuple[Detection, str]] = {}
             for bi, ad in enumerate(act_boxes):
                 opt_key: Optional[str] = None
+                atxt = ""
                 # 优先检查按钮框内/极近处是否有 Vocal/Dance/Visual 图标
                 for idx, icon in action_attr_anchors:
                     if (
@@ -786,13 +863,19 @@ class SmartScreenAnalyzer:
                     ):
                         opt_key = ("lesson_vo", "lesson_da", "lesson_vi")[idx]
                         break
-                # 无论是否命中图标，若仍未知则 OCR 按钮文本（识别 営業/おでかけ/相談/特別指導/差し入れ 等）
+                # OCR 按钮文本（识别 営業/おでかけ/相談/特別指導/差し入れ/Vo/Da/Vi 与体力消耗）
                 if opt_key is None:
                     atxt = self._ocr_box(rgb_arr, ad.box, pad=6)
                     raw[f"act_{bi+1}"] = atxt
                     opt_key = classify_week_action_text(atxt)
+                # 若文字只识出数字，按按钮高亮色块（粉红=Vo / 蓝=Da / 黄=Vi）兜底识别自主课
+                if opt_key is None:
+                    opt_key = _classify_lesson_by_button_color(rgb_arr, ad.box)
                 if opt_key and opt_key not in seen_opts:
                     seen_opts.append(opt_key)
+                if opt_key in ("lesson_vo", "lesson_da", "lesson_vi"):
+                    l_idx = ("lesson_vo", "lesson_da", "lesson_vi").index(opt_key)
+                    lesson_btn_boxes[l_idx] = (ad, atxt)
 
             # 休む (Vacation) 按钮
             if by_lbl.get("Producer Challenge: Vacation"):
@@ -807,49 +890,32 @@ class SmartScreenAnalyzer:
 
             visible_options = seen_opts
 
-            # 2) 自动识别 Vo / Da / Vi 的 SP 标记（Bonus Indicator 邻近匹配）
-            vo_sp, da_sp, vi_sp = False, False, False
+            # 2) 自动识别 Vo / Da / Vi 的 SP 标记（三重证据：按钮左上角 SP 紫青徽章 + 体力差值 + YOLO Bonus Indicator）
+            sp_list = [False, False, False]
+            # 证据 A：直接检测每个自主课按钮左上角的 SP 紫青徽章
+            for l_idx, (ad, atxt) in lesson_btn_boxes.items():
+                if "sp" in atxt.lower() or _has_sp_badge_on_button(rgb_arr, ad.box):
+                    sp_list[l_idx] = True
+            # 证据 B：YOLO Bonus Indicator 邻近按钮/图标匹配
             if bonus_dets:
-                attr_anchors = action_attr_anchors or [
-                    (idx, d)
-                    for idx, lbl in enumerate(("Vocal", "Dance", "Visual"))
-                    for d in by_lbl.get(lbl, [])
-                ]
                 for bd in bonus_dets:
                     nearest_idx: Optional[int] = None
                     nearest_dist = 1e9
-                    for idx, ad in attr_anchors:
+                    for l_idx, (ad, _atxt) in lesson_btn_boxes.items():
                         dist = ((bd.cx - ad.cx) ** 2 + (bd.cy - ad.cy) ** 2) ** 0.5
                         if dist < nearest_dist and dist < max(w, h) * 0.22:
                             nearest_dist = dist
-                            nearest_idx = idx
-                    if nearest_idx is None:
-                        sub_box = (
-                            max(0, bd.box[0] - 25),
-                            bd.box[1],
-                            min(w, bd.box[2] + 45),
-                            min(h, bd.box[3] + int(h * 0.12)),
-                        )
-                        btxt = self._ocr_box(rgb_arr, sub_box, pad=4).lower()
-                        if any(k in btxt for k in ("ボーカル", "vocal", "vo")):
-                            nearest_idx = 0
-                        elif any(k in btxt for k in ("ダンス", "dance", "da")):
-                            nearest_idx = 1
-                        elif any(k in btxt for k in ("ビジュアル", "visual", "vi")):
-                            nearest_idx = 2
-                    if nearest_idx == 0:
-                        vo_sp = True
-                    elif nearest_idx == 1:
-                        da_sp = True
-                    elif nearest_idx == 2:
-                        vi_sp = True
-            sp_flags = (vo_sp, da_sp, vi_sp)
+                            nearest_idx = l_idx
+                    if nearest_idx is not None:
+                        sp_list[nearest_idx] = True
+            sp_flags = (sp_list[0], sp_list[1], sp_list[2])
 
         dt_ms = (time.perf_counter() - t0) * 1000.0
         summary = self._format_summary(
             scene=scene,
             week=week,
             params=params,
+            param_bonuses=param_bonuses,
             stamina=stamina,
             max_stamina=max_stamina,
             p_points=p_points,
@@ -873,6 +939,7 @@ class SmartScreenAnalyzer:
             max_stamina=max_stamina,
             p_points=p_points,
             params=params,
+            param_bonuses=param_bonuses,
             votes=votes,
             sp_flags=sp_flags,
             visible_options=visible_options,
@@ -929,6 +996,7 @@ class SmartScreenAnalyzer:
             scene=scene,
             week=week,
             params=None,
+            param_bonuses=None,
             stamina=stamina,
             max_stamina=max_stamina,
             p_points=None,
@@ -963,6 +1031,7 @@ class SmartScreenAnalyzer:
         scene: str,
         week: Optional[int],
         params: Optional[Tuple[int, int, int]],
+        param_bonuses: Optional[Tuple[float, float, float]],
         stamina: Optional[int],
         max_stamina: Optional[int],
         p_points: Optional[int],
@@ -1000,6 +1069,8 @@ class SmartScreenAnalyzer:
             parts.append(f"W{week}")
         if params is not None:
             parts.append(f"三维 {params[0]}/{params[1]}/{params[2]}")
+        if param_bonuses is not None:
+            parts.append(f"加成 {param_bonuses[0]:.1f}%/{param_bonuses[1]:.1f}%/{param_bonuses[2]:.1f}%")
         if stamina is not None and max_stamina is not None:
             parts.append(f"体 {stamina}/{max_stamina}")
         if p_points is not None:

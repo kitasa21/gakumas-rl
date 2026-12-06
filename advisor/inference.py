@@ -256,6 +256,7 @@ class LiveProduceAdvisor:
         new_p = getattr(reading, "p_points", None)
         new_votes = getattr(reading, "votes", None)
         new_params = getattr(reading, "params", None)
+        new_bonuses = getattr(reading, "param_bonuses", None)
         new_week = getattr(reading, "week", None)
         new_sp = getattr(reading, "sp_flags", None)
         new_opts = list(getattr(reading, "visible_options", []) or [])
@@ -272,6 +273,10 @@ class LiveProduceAdvisor:
         if new_params is not None and len(new_params) == 3:
             clamped = [max(0, min(s.config.max_param, int(v))) for v in new_params]
             if clamped != s.params:
+                need_num_change = True
+        if new_bonuses is not None and len(new_bonuses) == 3:
+            b_tuple = tuple(round(max(0.0, min(200.0, float(v))), 1) for v in new_bonuses)
+            if b_tuple != tuple(round(float(x), 1) for x in s.config.param_bonuses):
                 need_num_change = True
         if new_week is not None and 1 <= int(new_week) <= 26 and int(new_week) != s.week:
             need_num_change = True
@@ -323,6 +328,14 @@ class LiveProduceAdvisor:
             s.votes = max(0, int(new_votes))
         if new_params is not None and len(new_params) == 3:
             s.params = [max(0, min(s.config.max_param, int(v))) for v in new_params]
+        if new_bonuses is not None and len(new_bonuses) == 3:
+            b_tuple = (
+                round(max(0.0, min(200.0, float(new_bonuses[0]))), 1),
+                round(max(0.0, min(200.0, float(new_bonuses[1]))), 1),
+                round(max(0.0, min(200.0, float(new_bonuses[2]))), 1),
+            )
+            s.config.param_bonuses = b_tuple
+            self.env.config.param_bonuses = b_tuple
 
         if new_week is not None and 1 <= int(new_week) <= 26 and int(new_week) != s.week:
             s.week = int(new_week)

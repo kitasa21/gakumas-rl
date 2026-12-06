@@ -78,66 +78,66 @@
             "cases": [
                 {
                     "name": "花海 咲季 [Vi > Da > Vo · 均衡]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 1 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 1 } } }
                 },
                 {
                     "name": "月村 手毬 [Vo > Da > Vi · 偏科]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 2 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 2 } } }
                 },
                 {
                     "name": "藤田 ことね [Da > Vi > Vo · 偏科]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 3 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 3 } } }
                 },
                 {
                     "name": "有村 麻央 [Vo > Vi > Da · 偏科]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 4 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 4 } } }
                 },
                 {
                     "name": "葛城 リーリヤ [Vi > Da > Vo · 均衡]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 5 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 5 } } }
                 },
                 {
                     "name": "倉本 千奈 [Da > Vi > Vo · 偏科]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 6 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 6 } } }
                 },
                 {
                     "name": "紫雲 清夏 [Da > Vi > Vo · 偏科]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 7 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 7 } } }
                 },
                 {
                     "name": "篠澤 広 [Vo > Da > Vi · 均衡]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 8 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 8 } } }
                 },
                 {
                     "name": "姫崎 莉波 [Vi > Da > Vo · 均衡]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 9 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 9 } } }
                 },
                 {
                     "name": "花海 佑芽 [Da > Vo > Vi · 均衡]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 10 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 10 } } }
                 },
                 {
                     "name": "十王 星南 [Vi > Vo > Da · 均衡]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 11 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 11 } } }
                 },
                 {
                     "name": "秦谷 美鈴 [Vo > Vi > Da · 偏科]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 12 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 12 } } }
                 },
                 {
                     "name": "雨夜 燕 [Da > Vo > Vi · 偏科]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 13 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 13 } } }
                 },
                 {
                     "name": "根緒 亜紗里 [Vo > Da > Vi · 均衡]",
-                    "pipeline_override": { "AdvisorIdolCfg": { "custom_action_param": { "idol_id": 14 } } }
+                    "pipeline_override": { "AdvisorIdolCfg": { "attach": { "idol_id": 14 } } }
                 }
             ]
         },
         "三维属性加成(%)": {
             "type": "input",
             "label": "三维属性加成 (%)",
-            "description": "填写本局偶像 + 支援卡 + 回忆的 Vo / Da / Vi 总加成百分比（支持小数，例如 35.5）。",
+            "description": "填写本局偶像 + 支援卡 + 回忆的 Vo / Da / Vi 总加成百分比（支持小数，例如 51.0；若保持默认，盯屏也会自动从属性栏读取画面上的 % 加成）。",
             "inputs": [
                 {
                     "name": "vo_bonus",
@@ -163,7 +163,7 @@
             ],
             "pipeline_override": {
                 "AdvisorBonusCfg": {
-                    "custom_action_param": {
+                    "attach": {
                         "vo_bonus": "{vo_bonus}",
                         "da_bonus": "{da_bonus}",
                         "vi_bonus": "{vi_bonus}"
@@ -179,7 +179,7 @@
                     "name": "非凡 (Anomaly SSR - 推荐)",
                     "pipeline_override": {
                         "AdvisorPlanCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "plan": "anomaly"
                             }
                         }
@@ -189,7 +189,7 @@
                     "name": "感性 (Sense SSR)",
                     "pipeline_override": {
                         "AdvisorPlanCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "plan": "sense"
                             }
                         }
@@ -199,7 +199,7 @@
                     "name": "理性 (Logic SSR)",
                     "pipeline_override": {
                         "AdvisorPlanCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "plan": "logic"
                             }
                         }
@@ -215,7 +215,7 @@
                     "name": "极速 (0.7秒)",
                     "pipeline_override": {
                         "AdvisorIntervalCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "interval_sec": 0.7
                             }
                         }
@@ -225,7 +225,7 @@
                     "name": "标准 (1.0秒)",
                     "pipeline_override": {
                         "AdvisorIntervalCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "interval_sec": 1.0
                             }
                         }
@@ -235,7 +235,7 @@
                     "name": "省电 (2.0秒)",
                     "pipeline_override": {
                         "AdvisorIntervalCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "interval_sec": 2.0
                             }
                         }
@@ -251,7 +251,7 @@
                     "name": "仅画面变化时刷新（推荐）",
                     "pipeline_override": {
                         "AdvisorRefreshCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "only_on_change": true
                             }
                         }
@@ -261,7 +261,7 @@
                     "name": "每次轮询都输出（调试用）",
                     "pipeline_override": {
                         "AdvisorRefreshCfg": {
-                            "custom_action_param": {
+                            "attach": {
                                 "only_on_change": false
                             }
                         }
