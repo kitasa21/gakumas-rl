@@ -47,6 +47,7 @@
             "doc": "连接游戏画面后持续只读截屏，自动识别周数、三维、体力、P点、投票数、SP 标记与 3 选 1 候选卡，并在右侧日志栏实时输出 AI 推荐。点「停止」随时结束。",
             "option": [
                 "培育流派",
+                "三维属性加成(%)",
                 "盯屏刷新间隔",
                 "日志刷新模式"
             ]
@@ -56,7 +57,8 @@
             "entry": "SingleShotAdvise",
             "doc": "仅截取当前一帧游戏画面，立即输出完整 YOLO+OCR 读数与 Top-5 行动推荐后结束。",
             "option": [
-                "培育流派"
+                "培育流派",
+                "三维属性加成(%)"
             ]
         },
         {
@@ -66,6 +68,43 @@
         }
     ],
     "option": {
+        "三维属性加成(%)": {
+            "type": "input",
+            "label": "三维属性加成 (%)",
+            "description": "填写本局偶像 + 支援卡 + 回忆的 Vo / Da / Vi 总加成百分比（支持小数，例如 35.5）。",
+            "inputs": [
+                {
+                    "name": "vo_bonus",
+                    "label": "Vo 加成 (%)",
+                    "pipeline_type": "string",
+                    "default": "18.0",
+                    "verify": "^\\d+(\\.\\d+)?$"
+                },
+                {
+                    "name": "da_bonus",
+                    "label": "Da 加成 (%)",
+                    "pipeline_type": "string",
+                    "default": "26.0",
+                    "verify": "^\\d+(\\.\\d+)?$"
+                },
+                {
+                    "name": "vi_bonus",
+                    "label": "Vi 加成 (%)",
+                    "pipeline_type": "string",
+                    "default": "22.0",
+                    "verify": "^\\d+(\\.\\d+)?$"
+                }
+            ],
+            "pipeline_override": {
+                "AdvisorBonusCfg": {
+                    "custom_action_param": {
+                        "vo_bonus": "{vo_bonus}",
+                        "da_bonus": "{da_bonus}",
+                        "vi_bonus": "{vi_bonus}"
+                    }
+                }
+            }
+        },
         "培育流派": {
             "type": "select",
             "default_case": "非凡 (Anomaly SSR - 推荐)",

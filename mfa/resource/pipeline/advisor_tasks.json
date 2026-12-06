@@ -6,6 +6,15 @@
             "plan": "anomaly"
         }
     },
+    "AdvisorBonusCfg": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "custom_action_param": {
+            "vo_bonus": "18.0",
+            "da_bonus": "26.0",
+            "vi_bonus": "22.0"
+        }
+    },
     "AdvisorIntervalCfg": {
         "recognition": "DirectHit",
         "action": "DoNothing",

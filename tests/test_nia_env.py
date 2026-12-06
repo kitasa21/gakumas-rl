@@ -390,6 +390,8 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         self.assertEqual(iface["interface_version"], 2)
         self.assertGreaterEqual(len(iface["controller"]), 2)
         self.assertGreaterEqual(len(iface["task"]), 3)
+        self.assertIn("三维属性加成(%)", iface["option"])
+        self.assertEqual(iface["option"]["三维属性加成(%)"]["type"], "input")
 
         with open(
             os.path.join(root, "mfa", "resource", "pipeline", "advisor_tasks.json"),
@@ -397,6 +399,7 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
             encoding="utf-8",
         ) as fh:
             pipe = json.load(fh)
+        self.assertIn("AdvisorBonusCfg", pipe)
         for task in iface["task"]:
             self.assertIn(task["entry"], pipe)
 

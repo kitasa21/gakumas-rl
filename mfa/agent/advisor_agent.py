@@ -87,6 +87,14 @@ def _read_cfg_node_param(context: Context, node_name: str, key: str, default: An
     return default
 
 
+def _parse_bonus(val: Any, default: float) -> float:
+    try:
+        v = float(str(val).strip().rstrip("%"))
+        return max(0.0, min(200.0, v))
+    except (TypeError, ValueError):
+        return default
+
+
 def _default_ssr_for_plan(advisor: LiveProduceAdvisor, plan: str) -> int:
     for pid, spec in advisor.catalog.p_idols.items():
         if spec.plan == plan and spec.rarity == "SSR":
@@ -131,11 +139,14 @@ class _SharedAdvisorRuntime:
         self.analyzer = SmartScreenAnalyzer(catalog=self.advisor.catalog, yolo_onnx_path=self.yolo_onnx)
         self.current_plan = self.advisor.state.config.plan
 
-    def ensure_plan(self, plan: str) -> None:
+    def ensure_plan(self, plan: str, param_bonuses: Optional[Tuple[float, float, float]] = None) -> None:
         if plan and plan != self.current_plan:
             pid = _default_ssr_for_plan(self.advisor, plan)
             self.advisor.new_run(p_idol_id=pid)
             self.current_plan = self.advisor.state.config.plan
+        if param_bonuses is not None:
+            self.advisor.state.config.param_bonuses = param_bonuses
+            self.advisor.env.config.param_bonuses = param_bonuses
 
 
 _RUNTIME: Optional[_SharedAdvisorRuntime] = None
@@ -160,15 +171,20 @@ class GakumasLiveAdvisorAction(CustomAction):
         raw_param = json.loads(argv.custom_action_param or "{}") or {}
         mode = str(raw_param.get("mode", "loop"))
         plan = str(_read_cfg_node_param(context, "AdvisorPlanCfg", "plan", raw_param.get("plan", "anomaly")))
+        vo_b = _parse_bonus(_read_cfg_node_param(context, "AdvisorBonusCfg", "vo_bonus", "18.0"), 18.0)
+        da_b = _parse_bonus(_read_cfg_node_param(context, "AdvisorBonusCfg", "da_bonus", "26.0"), 26.0)
+        vi_b = _parse_bonus(_read_cfg_node_param(context, "AdvisorBonusCfg", "vi_bonus", "22.0"), 22.0)
+        bonuses = (vo_b, da_b, vi_b)
         interval_sec = float(_read_cfg_node_param(context, "AdvisorIntervalCfg", "interval_sec", 1.0))
         only_on_change = bool(_read_cfg_node_param(context, "AdvisorRefreshCfg", "only_on_change", True))
 
         rt = get_runtime()
-        rt.ensure_plan(plan)
+        rt.ensure_plan(plan, param_bonuses=bonuses)
         rt.analyzer.reset_debounce()
 
         cap_flags = (
             f"策略: {rt.advisor.backend_status} | "
+            f"三维加成: Vo+{vo_b:.1f}% Da+{da_b:.1f}% Vi+{vi_b:.1f}% | "
             f"YOLO: {'✓' if rt.analyzer.yolo_available else '✗'} | "
             f"OCR: {'✓' if rt.analyzer.ocr_available else '✗'}"
         )
