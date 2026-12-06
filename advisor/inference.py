@@ -258,6 +258,7 @@ class LiveProduceAdvisor:
         new_params = getattr(reading, "params", None)
         new_week = getattr(reading, "week", None)
         new_sp = getattr(reading, "sp_flags", None)
+        new_opts = list(getattr(reading, "visible_options", []) or [])
         new_draft_ids = list(getattr(reading, "draft_card_ids", []) or [])
 
         if new_max_stam is not None and int(new_max_stam) > 0 and int(new_max_stam) != s.max_stamina:
@@ -275,13 +276,23 @@ class LiveProduceAdvisor:
         if new_week is not None and 1 <= int(new_week) <= 26 and int(new_week) != s.week:
             need_num_change = True
 
-        # 检查是否需要切换为 3 选 1 抓牌阶段
+        # 检查是否需要切换为 3 选 1 抓牌阶段 / 营业 3 选 1 阶段
         valid_draft = [int(cid) for cid in new_draft_ids if int(cid) in self.catalog.cards]
         cur_draft_ids = [c.card_id for c in s.ctx.get("candidates", [])] if s.phase == Phase.CARD_DRAFT else []
         need_draft_change = (scene == "CARD_DRAFT" and len(valid_draft) >= 2 and valid_draft != cur_draft_ids)
+        need_work_choice = (scene == "WORK_CHOICE" and s.phase != Phase.WORK_CHOICE)
 
-        # 检查是否从 3 选 1 回到周主行动大地图
+        # 检查是否从子界面回到周主行动大地图
         need_return_week = (scene == "WEEK_ACTION" and s.phase not in (Phase.WEEK_ACTION, Phase.AUDITION_TIER))
+
+        # 检查真实屏幕按钮列表（营业/外出/商谈/特指/自主课/休息）是否有变化
+        valid_opts = [
+            o
+            for o in new_opts
+            if o in ("lesson_vo", "lesson_da", "lesson_vi", "work", "outing", "activity", "shop", "guidance", "rest")
+        ]
+        cur_opts = list(s.ctx.get("options", [])) if s.phase == Phase.WEEK_ACTION else []
+        need_opts_change = bool(valid_opts) and (scene == "WEEK_ACTION" or s.phase == Phase.WEEK_ACTION) and (valid_opts != cur_opts)
 
         # 检查当周 SP 标记是否有变化
         need_sp_change = False
@@ -291,7 +302,14 @@ class LiveProduceAdvisor:
             if cur_sp != target_sp:
                 need_sp_change = True
 
-        if not (need_num_change or need_draft_change or need_return_week or need_sp_change):
+        if not (
+            need_num_change
+            or need_draft_change
+            or need_work_choice
+            or need_return_week
+            or need_opts_change
+            or need_sp_change
+        ):
             return False
 
         self._push_undo()
@@ -322,8 +340,16 @@ class LiveProduceAdvisor:
                 "upgraded_prob": 0.2,
                 "ssr_boost": False,
             }
-        elif need_sp_change and s.phase == Phase.WEEK_ACTION and new_sp is not None:
-            s.ctx["sp_flags"] = {"vo": bool(new_sp[0]), "da": bool(new_sp[1]), "vi": bool(new_sp[2])}
+        elif need_work_choice:
+            s.phase = Phase.WORK_CHOICE
+            s.ctx = {"jobs": self.env._sample_work_jobs(s)}
+        else:
+            if valid_opts and s.phase == Phase.WEEK_ACTION:
+                s.ctx["options"] = valid_opts
+                if "rest" in valid_opts and s.rest_remaining <= 0:
+                    s.rest_remaining = 1
+            if need_sp_change and s.phase == Phase.WEEK_ACTION and new_sp is not None:
+                s.ctx["sp_flags"] = {"vo": bool(new_sp[0]), "da": bool(new_sp[1]), "vi": bool(new_sp[2])}
 
         return True
 

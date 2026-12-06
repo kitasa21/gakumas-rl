@@ -146,6 +146,7 @@ class VisionReading:
     params: Optional[Tuple[int, int, int]] = None
     votes: Optional[int] = None
     sp_flags: Optional[Tuple[bool, bool, bool]] = None
+    visible_options: List[str] = field(default_factory=list)
     draft_card_ids: List[int] = field(default_factory=list)
     draft_card_names: List[str] = field(default_factory=list)
     detection_count: int = 0
@@ -162,7 +163,11 @@ def normalize_jp_text(text: str) -> str:
     return s.lower()
 
 
-def parse_week_from_text(text: str, current_week: int = 1) -> Tuple[Optional[int], Optional[int]]:
+def parse_week_from_text(
+    text: str,
+    current_week: int = 1,
+    allow_bare_int: bool = False,
+) -> Tuple[Optional[int], Optional[int]]:
     """解析进度栏 OCR 文本，返回 (推断的 NIA MASTER 第几周 1..26, 剩余周数)。"""
     norm = unicodedata.normalize("NFKC", text or "")
     # 1) 直接出现 "第 X 週" 或 "X/26"
@@ -181,6 +186,9 @@ def parse_week_from_text(text: str, current_week: int = 1) -> Tuple[Optional[int
     m_rem = re.search(r"(?:あと|残り|残)\s*(\d{1,2})\s*[週周]?", norm)
     if not m_rem:
         m_rem = re.search(r"(\d{1,2})\s*[週周]", norm)
+    if not m_rem and allow_bare_int:
+        # YOLO 进度框有时只框到纯数字 "8"（上方“残り/週”字太小未识出）
+        m_rem = re.search(r"\b(\d{1,2})\b", norm)
     if not m_rem:
         return None, None
     rem = int(m_rem.group(1))
@@ -205,6 +213,32 @@ def parse_week_from_text(text: str, current_week: int = 1) -> Tuple[Optional[int
 
     inferred_week = max(1, min(26, target_aud - rem))
     return inferred_week, rem
+
+
+def classify_week_action_text(text: str) -> Optional[str]:
+    """将单个行动按钮的 OCR 日文文本映射为标准 NIAEnv 选项 key。"""
+    norm = unicodedata.normalize("NFKC", text or "").lower()
+    if not norm.strip():
+        return None
+    if any(k in norm for k in ("営業", "お仕事", "仕事", "リゾート", "商業", "企業")):
+        return "work"
+    if any(k in norm for k in ("特別指導", "特別", "指導", "カスタム")):
+        return "guidance"
+    if any(k in norm for k in ("相談", "ショップ")):
+        return "shop"
+    if any(k in norm for k in ("おでかけ", "お出かけ", "外出")):
+        return "outing"
+    if any(k in norm for k in ("活動支給", "差し入れ", "差入れ", "活動")):
+        return "activity"
+    if any(k in norm for k in ("休む", "休息", "休み")):
+        return "rest"
+    if any(k in norm for k in ("ボーカル", "ﾎﾞｰｶﾙ", "vocal", "vo")):
+        return "lesson_vo"
+    if any(k in norm for k in ("ダンス", "ﾀﾞﾝｽ", "dance", "da")):
+        return "lesson_da"
+    if any(k in norm for k in ("ビジュアル", "ﾋﾞｼﾞｭｱﾙ", "visual", "vi")):
+        return "lesson_vi"
+    return None
 
 
 def parse_votes_from_text(text: str) -> Optional[int]:
@@ -490,9 +524,19 @@ class SmartScreenAnalyzer:
         if x2 - x1 < 6 or y2 - y1 < 6:
             return ""
         crop = rgb_arr[y1:y2, x1:x2]
-        # 小框放大 1.5x 显著提高小数字 OCR 精度
-        if CV2_AVAILABLE and min(crop.shape[0], crop.shape[1]) < 48:
-            crop = cv2.resize(crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+        # 既保证小数字清晰，又限制过大裁剪框加速 4~5 倍
+        if CV2_AVAILABLE:
+            ch, cw = crop.shape[:2]
+            max_dim = max(ch, cw)
+            if min(ch, cw) < 42:
+                crop = cv2.resize(crop, None, fx=1.4, fy=1.4, interpolation=cv2.INTER_CUBIC)
+            elif max_dim > 360:
+                scale = 360.0 / float(max_dim)
+                crop = cv2.resize(
+                    crop,
+                    (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
+                    interpolation=cv2.INTER_AREA,
+                )
         res, _ = ocr(crop)
         if not res:
             return ""
@@ -628,7 +672,7 @@ class SmartScreenAnalyzer:
             box = by_lbl["Producer Challenge: Progress"][0].box
             txt = self._ocr_box(rgb_arr, box, pad=10)
             raw["progress"] = txt
-            week, rem_weeks = parse_week_from_text(txt, current_week=current_week)
+            week, rem_weeks = parse_week_from_text(txt, current_week=current_week, allow_bare_int=True)
 
         if by_lbl.get("Producer Challenge: Target"):
             box = by_lbl["Producer Challenge: Target"][0].box
@@ -685,6 +729,7 @@ class SmartScreenAnalyzer:
         draft_card_ids: List[int] = []
         draft_card_names: List[str] = []
         sp_flags: Optional[Tuple[bool, bool, bool]] = None
+        visible_options: List[str] = []
 
         if any(k in modal_text for k in ("特別指導", "特訓", "カスタマイズ")):
             scene = "SPECIAL_GUIDANCE"
@@ -719,16 +764,58 @@ class SmartScreenAnalyzer:
                         draft_card_names.append(self.catalog.cards[cid].name)
         elif action_dets or (params is not None and stamina is not None):
             scene = "WEEK_ACTION"
-            # 自动识别 Vo / Da / Vi 的 SP 标记（Bonus Indicator 邻近匹配）
+            # 1) 直接扫描屏幕上真实出现的行动按钮（包含 营业 / 外出 / 商谈 / 特别指导 / 自主课 / 休息）
+            seen_opts: List[str] = []
+            # 行动区属性图标（排除已用于顶部/属性栏读数的 HUD 框）
+            action_attr_anchors: List[Tuple[int, Detection]] = []
+            for idx, lbl in enumerate(("Vocal", "Dance", "Visual")):
+                for d in by_lbl.get(lbl, []):
+                    if attr_hud_boxes[idx] is not None and d is attr_hud_boxes[idx]:
+                        continue
+                    action_attr_anchors.append((idx, d))
+
+            # 先解析每个 Producer Challenge: Action 按钮（按从左到右）
+            act_boxes = sorted(by_lbl.get("Producer Challenge: Action", []), key=lambda d: d.cx)
+            for bi, ad in enumerate(act_boxes):
+                opt_key: Optional[str] = None
+                # 优先检查按钮框内/极近处是否有 Vocal/Dance/Visual 图标
+                for idx, icon in action_attr_anchors:
+                    if (
+                        ad.box[0] - 20 <= icon.cx <= ad.box[2] + 20
+                        and ad.box[1] - 25 <= icon.cy <= ad.box[3] + 25
+                    ):
+                        opt_key = ("lesson_vo", "lesson_da", "lesson_vi")[idx]
+                        break
+                # 无论是否命中图标，若仍未知则 OCR 按钮文本（识别 営業/おでかけ/相談/特別指導/差し入れ 等）
+                if opt_key is None:
+                    atxt = self._ocr_box(rgb_arr, ad.box, pad=6)
+                    raw[f"act_{bi+1}"] = atxt
+                    opt_key = classify_week_action_text(atxt)
+                if opt_key and opt_key not in seen_opts:
+                    seen_opts.append(opt_key)
+
+            # 休む (Vacation) 按钮
+            if by_lbl.get("Producer Challenge: Vacation"):
+                if "rest" not in seen_opts:
+                    seen_opts.append("rest")
+
+            # 若按钮框本身未检测到文字但检测到多个非 HUD 的 Vo/Da/Vi 图标，补入对应自主课
+            for idx, _icon in action_attr_anchors:
+                k = ("lesson_vo", "lesson_da", "lesson_vi")[idx]
+                if k not in seen_opts:
+                    seen_opts.append(k)
+
+            visible_options = seen_opts
+
+            # 2) 自动识别 Vo / Da / Vi 的 SP 标记（Bonus Indicator 邻近匹配）
             vo_sp, da_sp, vi_sp = False, False, False
             if bonus_dets:
-                # 收集所有属性指示框（优先使用未出现在顶部 HUD 的行动按钮区图标）
-                attr_anchors: List[Tuple[int, Detection]] = []
-                for idx, lbl in enumerate(("Vocal", "Dance", "Visual")):
-                    for d in by_lbl.get(lbl, []):
-                        attr_anchors.append((idx, d))
+                attr_anchors = action_attr_anchors or [
+                    (idx, d)
+                    for idx, lbl in enumerate(("Vocal", "Dance", "Visual"))
+                    for d in by_lbl.get(lbl, [])
+                ]
                 for bd in bonus_dets:
-                    # 1) 先找最近的 Vocal/Dance/Visual 图标
                     nearest_idx: Optional[int] = None
                     nearest_dist = 1e9
                     for idx, ad in attr_anchors:
@@ -736,7 +823,6 @@ class SmartScreenAnalyzer:
                         if dist < nearest_dist and dist < max(w, h) * 0.22:
                             nearest_dist = dist
                             nearest_idx = idx
-                    # 2) 若无直接图标匹配，OCR Bonus 下方的行动按钮文字
                     if nearest_idx is None:
                         sub_box = (
                             max(0, bd.box[0] - 25),
@@ -769,6 +855,7 @@ class SmartScreenAnalyzer:
             p_points=p_points,
             votes=votes,
             sp_flags=sp_flags,
+            visible_options=visible_options,
             draft_card_names=draft_card_names,
             dt_ms=dt_ms,
             yolo=True,
@@ -788,6 +875,7 @@ class SmartScreenAnalyzer:
             params=params,
             votes=votes,
             sp_flags=sp_flags,
+            visible_options=visible_options,
             draft_card_ids=draft_card_ids,
             draft_card_names=draft_card_names,
             detection_count=len(dets),
@@ -846,6 +934,7 @@ class SmartScreenAnalyzer:
             p_points=None,
             votes=votes,
             sp_flags=None,
+            visible_options=[],
             draft_card_names=draft_names,
             dt_ms=dt_ms,
             yolo=False,
@@ -879,6 +968,7 @@ class SmartScreenAnalyzer:
         p_points: Optional[int],
         votes: Optional[int],
         sp_flags: Optional[Tuple[bool, bool, bool]],
+        visible_options: Sequence[str],
         draft_card_names: Sequence[str],
         dt_ms: float,
         yolo: bool,
@@ -894,6 +984,17 @@ class SmartScreenAnalyzer:
             "IN_BATTLE": "打牌中",
             "UNKNOWN": "识别中",
         }.get(scene, scene)
+        opt_cn = {
+            "lesson_vo": "Vo课",
+            "lesson_da": "Da课",
+            "lesson_vi": "Vi课",
+            "work": "营业",
+            "outing": "外出",
+            "activity": "差入れ",
+            "shop": "商谈",
+            "guidance": "特指",
+            "rest": "休息",
+        }
         parts: List[str] = [f"[{mode} {dt_ms:.0f}ms · {scene_cn}]"]
         if week is not None:
             parts.append(f"W{week}")
@@ -908,6 +1009,8 @@ class SmartScreenAnalyzer:
         if sp_flags is not None and any(sp_flags):
             tags = [n for n, f in zip(("Vo", "Da", "Vi"), sp_flags) if f]
             parts.append("SP:" + "+".join(tags))
+        if visible_options:
+            parts.append("屏幕选项: " + "/".join(opt_cn.get(o, o) for o in visible_options))
         if draft_card_names:
             parts.append("候选卡: " + " / ".join(draft_card_names))
         return " | ".join(parts)

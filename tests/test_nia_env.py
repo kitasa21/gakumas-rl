@@ -293,6 +293,7 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         from advisor.vision import (
             CardNameMatcher,
             VisionReading,
+            classify_week_action_text,
             parse_votes_from_text,
             parse_week_from_text,
         )
@@ -305,11 +306,17 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         if default_policy is not None:
             self.assertNotEqual(os.path.basename(default_policy).lower(), "producer.onnx")
 
-        # 进度周数与票数解析
+        # 进度周数、票数与屏幕行动按钮分类解析
         self.assertEqual(parse_week_from_text("一次オーディションまで あと3週", current_week=1), (6, 3))
+        self.assertEqual(parse_week_from_text("7", current_week=1, allow_bare_int=True), (2, 7))
         self.assertEqual(parse_week_from_text("二次オーディションまで あと2週", current_week=10), (15, 2))
         self.assertEqual(parse_week_from_text("FINALEまで あと4週", current_week=18), (22, 4))
         self.assertEqual(parse_votes_from_text("18,450 / 25,000"), 18450)
+        self.assertEqual(classify_week_action_text("営業"), "work")
+        self.assertEqual(classify_week_action_text("おでかけ"), "outing")
+        self.assertEqual(classify_week_action_text("特別指導"), "guidance")
+        self.assertEqual(classify_week_action_text("相談"), "shop")
+        self.assertEqual(classify_week_action_text("休む"), "rest")
 
         # 官方 935 卡池模糊匹配测试（含强化 + 与轻微 OCR 噪声）
         adv = LiveProduceAdvisor(p_idol_id=-1)
@@ -320,6 +327,17 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
             hit = matcher.match_text(f" {sc.name} ", plan=adv.state.config.plan)
             self.assertIsNotNone(hit)
             self.assertEqual(hit[0], sc.id)
+
+        # 即使在第 1 周未识别到周数，只要屏幕检测到「营业」按钮，模型也必须把营业纳入推荐！
+        r_work_visible = VisionReading(
+            ok=True,
+            changed=True,
+            scene="WEEK_ACTION",
+            visible_options=["work", "outing", "activity", "rest"],
+        )
+        self.assertTrue(adv.sync_from_vision(r_work_visible))
+        out_with_work = adv.advise()
+        self.assertIn("营业", [a.label for a in out_with_work.ranked_actions])
 
         # 测试自动盯屏视觉结果同步（周行动 -> 3选1 -> 战斗跳过 -> 回周行动）
         r_week = VisionReading(

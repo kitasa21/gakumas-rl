@@ -94,38 +94,30 @@ def _default_ssr_for_plan(advisor: LiveProduceAdvisor, plan: str) -> int:
     return advisor.state.config.p_idol_id
 
 
-def format_advice_lines(reading: VisionReading, adv: AdvisorOutput, week: int, phase: Phase) -> List[str]:
-    """将视觉读数 + ONNX 策略推荐格式化为适合 MFAAvalonia 展示的多行富文本。"""
+def format_advice_block(reading: VisionReading, adv: AdvisorOutput, week: int, phase: Phase) -> str:
+    """将视觉读数 + ONNX 策略推荐合并为单条高可读建议块（一次 IPC 推送，消除逐行延迟）。"""
     lines: List[str] = []
     phase_txt = PHASE_CN.get(phase, str(phase))
-    lines.append(f"[color:#38bdf8][b]━━ 第 {week}/26 周 · {phase_txt} ━━[/b][/color]")
-    lines.append(f"[color:#94a3b8]{reading.summary}[/color]")
+    lines.append(f"━━ 第 {week}/26 周 · {phase_txt} ━━")
+    lines.append(reading.summary)
 
     med = adv.score_quantiles.get("50%", 0)
     q10 = adv.score_quantiles.get("10%", 0)
     q90 = adv.score_quantiles.get("90%", 0)
-    lines.append(
-        f"[color:#f5b942][b]预期终局中位: {med:,} ({adv.median_rank})[/b][/color]  "
-        f"[color:#94a3b8]10%~90%: {q10:,} ~ {q90:,} | 推理 {adv.latency_ms:.1f}ms[/color]"
-    )
+    lines.append(f"终局预期中位 {med:,} ({adv.median_rank}) | 10%~90% {q10:,}~{q90:,} | 推理 {adv.latency_ms:.1f}ms")
 
     medals = ("①", "②", "③", "④", "⑤")
     for idx, act in enumerate(adv.ranked_actions[:5]):
         tag = medals[idx] if idx < len(medals) else f"{idx + 1}."
         pct = act.prob * 100.0
         if idx == 0:
-            lines.append(f"[color:#34d399][b]  {tag} 推荐: {act.label}  ({pct:.1f}%)[/b][/color]")
+            lines.append(f"★ {tag} 推荐 {act.label} ({pct:.1f}%)")
         else:
-            lines.append(f"  {tag} {act.label}  ({pct:.1f}%)")
+            lines.append(f"   {tag} {act.label} ({pct:.1f}%)")
 
     for w in adv.warnings:
-        if w.startswith("✓"):
-            lines.append(f"[color:#34d399]{w}[/color]")
-        elif "低体力" in w or "足切り" in w:
-            lines.append(f"[color:#f87171]{w}[/color]")
-        else:
-            lines.append(f"[color:#fbbf24]{w}[/color]")
-    return lines
+        lines.append(w)
+    return "\n".join(lines)
 
 
 class _SharedAdvisorRuntime:
@@ -182,7 +174,7 @@ class GakumasLiveAdvisorAction(CustomAction):
         )
         _emit_mfa_log(
             context,
-            f"[color:#34d399][b]◆ 纯只读 AI 军师已启动（零模拟点击）[/b][/color]  {cap_flags}",
+            f"◆ 纯只读 AI 军师已启动（零模拟点击） | {cap_flags}",
         )
 
         last_digest: Optional[Tuple[Any, ...]] = None
@@ -192,9 +184,11 @@ class GakumasLiveAdvisorAction(CustomAction):
             # 1) 通过 MaaFramework 控制器执行纯只读截屏（支持 ADB / Win32 后台抓帧）
             job = context.tasker.controller.post_screencap()
             job.wait()
+            if context.tasker.stopping:
+                break
             bgr_img = job.get()
             if bgr_img is None:
-                _emit_mfa_log(context, "[color:#f87171]⚠ 截屏失败，请确认游戏窗口/模拟器已正确连接。[/color]")
+                _emit_mfa_log(context, "⚠ 截屏失败，请确认游戏窗口/模拟器已正确连接。")
                 if mode == "once":
                     return CustomAction.RunResult(success=False)
                 self._sleep_interruptible(context, max(1.0, interval_sec))
@@ -209,13 +203,15 @@ class GakumasLiveAdvisorAction(CustomAction):
                 force=(first_iter or not only_on_change),
             )
             first_iter = False
+            if context.tasker.stopping:
+                break
 
             if reading.ok and reading.changed:
                 if reading.scene == "IN_BATTLE":
                     digest = ("IN_BATTLE",)
                     if digest != last_digest:
                         last_digest = digest
-                        _emit_mfa_log(context, "[color:#fbbf24]⏸ 检测到正在打牌/试镜中，已自动挂起外层推荐。[/color]")
+                        _emit_mfa_log(context, "⏸ 检测到正在打牌/试镜中，已自动挂起外层推荐。")
                 else:
                     changed_state = rt.advisor.sync_from_vision(reading)
                     adv = rt.advisor.advise()
@@ -227,21 +223,22 @@ class GakumasLiveAdvisorAction(CustomAction):
                         rt.advisor.state.stamina,
                         rt.advisor.state.p_points,
                         rt.advisor.state.votes,
+                        tuple(reading.visible_options),
                         top_label,
                         tuple(reading.draft_card_ids),
                     )
                     if (not only_on_change) or changed_state or digest != last_digest or mode == "once":
                         last_digest = digest
-                        for line in format_advice_lines(
-                            reading, adv, rt.advisor.state.week, rt.advisor.state.phase
-                        ):
-                            _emit_mfa_log(context, line)
+                        _emit_mfa_log(
+                            context,
+                            format_advice_block(reading, adv, rt.advisor.state.week, rt.advisor.state.phase),
+                        )
 
             if mode == "once":
                 break
             self._sleep_interruptible(context, max(0.3, interval_sec))
 
-        _emit_mfa_log(context, "[color:#94a3b8]■ 只读 AI 军师已停止。[/color]")
+        _emit_mfa_log(context, "■ 只读 AI 军师已停止。")
         return CustomAction.RunResult(success=True)
 
     @staticmethod
