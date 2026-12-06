@@ -1,0 +1,2 @@
+# 请将从 Google Drive 下载的 ONNX 模型放到本目录（例如 nia_macro_dirA_r2_anomaly.onnx）。
+# 启动悬浮窗 `python scripts/launch_advisor.py` 时会自动扫描并加载本目录中最新的 .onnx 文件。

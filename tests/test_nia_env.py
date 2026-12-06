@@ -224,6 +224,69 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         self.assertGreaterEqual(res["total_mean"], 0.0)
         self.assertGreaterEqual(res["stamina_after_mean"], 0.0)
 
+    def test_direction_b_advisor_and_capture(self) -> None:
+        from advisor.capture import (
+            list_candidate_windows,
+            parse_int_in_range,
+            parse_stamina_text,
+        )
+        from advisor.inference import LiveProduceAdvisor
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in (
+            ("advisor", "__init__.py"),
+            ("advisor", "inference.py"),
+            ("advisor", "capture.py"),
+            ("advisor", "overlay_app.py"),
+            ("scripts", "launch_advisor.py"),
+        ):
+            py_compile.compile(os.path.join(root, *rel), doraise=True)
+
+        # OCR 文本解析器单元测试
+        self.assertEqual(parse_stamina_text("34 / 46"), (34, 46))
+        self.assertEqual(parse_stamina_text("12｜38"), (12, 38))
+        self.assertEqual(parse_stamina_text("999 / 50"), (None, None))
+        self.assertEqual(parse_int_in_range("1,480 +65", 0, 2600), 1480)
+        self.assertEqual(parse_int_in_range("45,200 票", 0, 500000), 45200)
+
+        # 窗口枚举纯只读接口不应抛异常
+        wins = list_candidate_windows()
+        self.assertIsInstance(wins, list)
+
+        # 状态追踪 + 实机同步 + 撤销 + 预警全链路测试（无 ONNX 时优雅降级启发式）
+        adv = LiveProduceAdvisor(p_idol_id=-1)
+        out1 = adv.advise()
+        self.assertGreater(len(out1.ranked_actions), 0)
+        self.assertAlmostEqual(sum(a.prob for a in out1.ranked_actions), 1.0, places=4)
+        self.assertIn("50%", out1.score_quantiles)
+        self.assertGreater(len(out1.warnings), 0)
+
+        # 同步真实数值与周 SP 标记
+        orig_week = adv.state.week
+        adv.sync_numbers(week=5, params=(420, 510, 480), stamina=8, max_stamina=40, p_points=190, votes=6500)
+        self.assertEqual(adv.state.week, 5)
+        self.assertEqual(adv.state.params, [420, 510, 480])
+        self.assertTrue(adv.can_undo())
+
+        adv.sync_week_sp_flags(True, False, True)
+        self.assertEqual(adv.state.ctx.get("sp_flags"), {"vo": True, "da": False, "vi": True})
+
+        out_low_stam = adv.advise()
+        self.assertTrue(any("低体力" in w for w in out_low_stam.warnings))
+
+        # 同步 3 选 1 候选卡
+        pool = adv.catalog.draft_pool_for_plan(adv.state.config.plan, max_plv=65)
+        adv.sync_draft_candidates(pool[:3])
+        self.assertEqual(adv.state.phase, Phase.CARD_DRAFT)
+        out_draft = adv.advise()
+        self.assertGreaterEqual(len(out_draft.ranked_actions), 3)
+
+        # 执行推荐首项 + 连续撤销回到初始周
+        adv.apply_action(out_draft.ranked_actions[0].index)
+        while adv.can_undo():
+            adv.undo()
+        self.assertEqual(adv.state.week, orig_week)
+
 
 if __name__ == "__main__":
     unittest.main()
