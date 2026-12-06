@@ -199,6 +199,15 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
         env = NIAEnv(config=RunConfig(random_plan="anomaly"))
         enc = OuterEncoder()
         st, _ = env.reset(seed=99)
+        # 校验 encode_batch 与逐个 encode 完全一致
+        env2 = NIAEnv(config=RunConfig(random_plan="anomaly"))
+        st2, _ = env2.reset(seed=100)
+        batch_obs = enc.encode_batch([env, env2], [st, st2])
+        single_0 = enc.encode(env, st)
+        single_1 = enc.encode(env2, st2)
+        self.assertEqual(batch_obs[0]["g_num"].tolist(), single_0["g_num"].tolist())
+        self.assertEqual(batch_obs[1]["g_num"].tolist(), single_1["g_num"].tolist())
+
         spec = AUDITION_TIERS_BY_WEEK[9][1]
         snap = encode_audition_snapshot(st, spec, enc)
         b = collate_snapshots_np([snap, snap])

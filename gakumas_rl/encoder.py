@@ -189,6 +189,7 @@ class OuterEncoder:
         env: NIAEnv,
         state: Optional[NIAState] = None,
         actions: Optional[List[ActionChoice]] = None,
+        precomputed_radar: Optional[Any] = None,
     ) -> Dict[str, np.ndarray]:
         s = state or env.state
         assert s is not None
@@ -196,7 +197,7 @@ class OuterEncoder:
             actions = env.legal_actions()
 
         next_stage = env.next_audition_spec(s)
-        g_num, g_cat = self._encode_global(s, next_stage, env.evaluator)
+        g_num, g_cat = self._encode_global(s, next_stage, env.evaluator, precomputed_radar=precomputed_radar)
 
         t_kind: List[int] = [int(TokenKind.GLOBAL_CLS)]
         t_num: List[np.ndarray] = [np.zeros(T_NUM_DIM, dtype=np.float32)]
@@ -423,11 +424,27 @@ class OuterEncoder:
                     t_rel[ti, tj] |= 1 << 6
                     t_rel[tj, ti] |= 1 << 6
 
+    def encode_batch(
+        self,
+        envs: List[NIAEnv],
+        states: List[NIAState],
+    ) -> List[Dict[str, np.ndarray]]:
+        """批量编码多环境状态：先合并执行 1 次 predict_radar_batch，彻底消除 batch=1 串行 GPU 开销。"""
+        if not envs:
+            return []
+        next_stages = [e.next_audition_spec(s) for e, s in zip(envs, states)]
+        radars = envs[0].evaluator.predict_radar_batch(states, next_stages)
+        return [
+            self.encode(e, s, precomputed_radar=r)
+            for e, s, r in zip(envs, states, radars)
+        ]
+
     def _encode_global(
         self,
         s: NIAState,
         next_stage: Any,
         evaluator: BattleEvaluator,
+        precomputed_radar: Optional[Any] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         cfg = s.config
         cat = self.catalog
@@ -460,7 +477,7 @@ class OuterEncoder:
                 next_vote_bound = bound
                 break
         vote_tier_prog = min(1.0, s.votes / float(max(1, next_vote_bound)))
-        radar = evaluator.predict_radar(s, next_stage)
+        radar = precomputed_radar if precomputed_radar is not None else evaluator.predict_radar(s, next_stage)
 
         g = [
             s.week / 26.0,

@@ -280,14 +280,8 @@ class NeuralSurrogateEvaluator(BattleEvaluator):
         self._lesson_fallback = HeuristicSurrogateEvaluator(catalog=self.catalog)
         self._pred_cache: Dict[Tuple[Any, ...], Tuple[Tuple[float, float, float], Tuple[float, float, float], float]] = {}
 
-    def _predict(
-        self,
-        state: "NIAState",
-        stage_spec: AuditionStageSpec,
-    ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float], float]:
-        import torch
-
-        cache_key = (
+    def _cache_key(self, state: "NIAState", stage_spec: AuditionStageSpec) -> Tuple[Any, ...]:
+        return (
             state.config.p_idol_id,
             tuple(state.params),
             state.stamina,
@@ -296,23 +290,99 @@ class NeuralSurrogateEvaluator(BattleEvaluator):
             tuple(state.drinks),
             tuple(state.p_items),
         )
-        cached = self._pred_cache.get(cache_key)
-        if cached is not None:
-            return cached
 
-        snap = encode_audition_snapshot(state, stage_spec, self.encoder)
-        np_b = collate_snapshots_np([snap])
-        t_b = {k: torch.from_numpy(v).to(self.device) for k, v in np_b.items()}
-        with torch.no_grad():
-            log_scores, rel_std, stam_ratio = self.net(t_b)
-        sc = np.expm1(log_scores[0].cpu().numpy()).clip(min=0.0)
-        rs = rel_std[0].cpu().numpy()
-        sr = float(stam_ratio[0].item())
-        res = ((float(sc[0]), float(sc[1]), float(sc[2])), (float(rs[0]), float(rs[1]), float(rs[2])), sr)
-        if len(self._pred_cache) > 8192:
-            self._pred_cache.clear()
-        self._pred_cache[cache_key] = res
-        return res
+    def _predict_batch_raw(
+        self,
+        states: Sequence["NIAState"],
+        stage_specs: Sequence[AuditionStageSpec],
+    ) -> List[Tuple[Tuple[float, float, float], Tuple[float, float, float], float]]:
+        import torch
+
+        keys = [self._cache_key(s, sp) for s, sp in zip(states, stage_specs)]
+        results: List[Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float], float]]] = [None] * len(keys)
+        miss_indices: Dict[Tuple[Any, ...], List[int]] = {}
+        miss_snaps: List[Dict[str, np.ndarray]] = []
+        miss_keys: List[Tuple[Any, ...]] = []
+
+        for i, k in enumerate(keys):
+            cached = self._pred_cache.get(k)
+            if cached is not None:
+                results[i] = cached
+            else:
+                if k not in miss_indices:
+                    miss_indices[k] = []
+                    miss_keys.append(k)
+                    miss_snaps.append(encode_audition_snapshot(states[i], stage_specs[i], self.encoder))
+                miss_indices[k].append(i)
+
+        if miss_snaps:
+            np_b = collate_snapshots_np(miss_snaps)
+            t_b = {k: torch.from_numpy(v).to(self.device, non_blocking=True) for k, v in np_b.items()}
+            use_amp = self.device.type == "cuda"
+            with torch.no_grad():
+                if use_amp:
+                    try:
+                        amp_ctx = torch.amp.autocast("cuda", dtype=torch.float16)
+                    except AttributeError:
+                        amp_ctx = torch.cuda.amp.autocast(dtype=torch.float16)
+                    with amp_ctx:
+                        log_scores, rel_std, stam_ratio = self.net(t_b)
+                else:
+                    log_scores, rel_std, stam_ratio = self.net(t_b)
+
+            sc_np = np.expm1(log_scores.float().cpu().numpy()).clip(min=0.0)
+            rs_np = rel_std.float().cpu().numpy()
+            sr_np = stam_ratio.float().cpu().numpy()
+
+            if len(self._pred_cache) + len(miss_keys) > 16384:
+                self._pred_cache.clear()
+
+            for j, k in enumerate(miss_keys):
+                pred = (
+                    (float(sc_np[j, 0]), float(sc_np[j, 1]), float(sc_np[j, 2])),
+                    (float(rs_np[j, 0]), float(rs_np[j, 1]), float(rs_np[j, 2])),
+                    float(sr_np[j]),
+                )
+                self._pred_cache[k] = pred
+                for orig_i in miss_indices[k]:
+                    results[orig_i] = pred
+
+        return results  # type: ignore[return-value]
+
+    def _predict(
+        self,
+        state: "NIAState",
+        stage_spec: AuditionStageSpec,
+    ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float], float]:
+        return self._predict_batch_raw([state], [stage_spec])[0]
+
+    def _to_radar(
+        self,
+        state: "NIAState",
+        stage_spec: AuditionStageSpec,
+        pred: Tuple[Tuple[float, float, float], Tuple[float, float, float], float],
+    ) -> RadarPrediction:
+        means, rel_stds, stam_ratio = pred
+        total = sum(means)
+        sigma = max(1.0, math.sqrt(sum((m * r) ** 2 for m, r in zip(means, rel_stds))))
+        z = (total - stage_spec.pass_score) / (sigma * math.sqrt(2.0))
+        pass_prob = 0.5 * (1.0 + math.erf(z))
+        est_cost = max(0.0, state.stamina - state.max_stamina * stam_ratio)
+        return RadarPrediction(
+            expected_scores=means,
+            pass_probability=float(pass_prob),
+            expected_stamina_cost=float(est_cost),
+        )
+
+    def predict_radar_batch(
+        self,
+        states: List["NIAState"],
+        next_stages: List[AuditionStageSpec],
+    ) -> List[RadarPrediction]:
+        if not states:
+            return []
+        preds = self._predict_batch_raw(states, next_stages)
+        return [self._to_radar(s, sp, p) for s, sp, p in zip(states, next_stages, preds)]
 
     def run_lesson(self, state: "NIAState", attr_idx: int, is_sp: bool, rng: random.Random) -> StageResult:
         return self._lesson_fallback.run_lesson(state, attr_idx, is_sp, rng)
@@ -350,14 +420,4 @@ class NeuralSurrogateEvaluator(BattleEvaluator):
         )
 
     def predict_radar(self, state: "NIAState", next_stage: AuditionStageSpec) -> RadarPrediction:
-        means, rel_stds, stam_ratio = self._predict(state, next_stage)
-        total = sum(means)
-        sigma = max(1.0, math.sqrt(sum((m * r) ** 2 for m, r in zip(means, rel_stds))))
-        z = (total - next_stage.pass_score) / (sigma * math.sqrt(2.0))
-        pass_prob = 0.5 * (1.0 + math.erf(z))
-        est_cost = max(0.0, state.stamina - state.max_stamina * stam_ratio)
-        return RadarPrediction(
-            expected_scores=means,
-            pass_probability=float(pass_prob),
-            expected_stamina_cost=float(est_cost),
-        )
+        return self._to_radar(state, next_stage, self._predict(state, next_stage))

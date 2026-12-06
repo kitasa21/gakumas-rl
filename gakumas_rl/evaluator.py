@@ -73,6 +73,14 @@ class BattleEvaluator(ABC):
     ) -> RadarPrediction:
         raise NotImplementedError
 
+    def predict_radar_batch(
+        self,
+        states: List["NIAState"],
+        next_stages: List[AuditionStageSpec],
+    ) -> List[RadarPrediction]:
+        """批量预测多环境战力雷达；神经网络评估器可重写为单次批量 GPU 前向。"""
+        return [self.predict_radar(s, st) for s, st in zip(states, next_stages)]
+
 
 class HeuristicSurrogateEvaluator(BattleEvaluator):
     """基于官方 gakumas-data 真实 DSL 的全流派卡组战力代理评估器。

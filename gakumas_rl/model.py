@@ -75,7 +75,8 @@ if TORCH_AVAILABLE:
             attn = attn + bias
 
             key_mask = pad_mask[:, None, None, :]  # (B, 1, 1, T)
-            attn = attn.masked_fill(~key_mask, -1e9)
+            # 使用 -1e4 替代 -1e9，避免 FP16 (AMP) 下超出 [-65504, 65504] 溢出，同时兼容 ONNX 导出
+            attn = attn.masked_fill(~key_mask, -1e4)
             weights = F.softmax(attn, dim=-1)
             out = torch.matmul(weights, v).transpose(1, 2).contiguous().view(B, T, D)
             x = x + self.out_proj(out)
@@ -191,7 +192,7 @@ if TORCH_AVAILABLE:
             cls_exp = cls_h.unsqueeze(1).expand_as(cand_h)
 
             logits = self.policy_head(torch.cat([cls_exp, cand_h], dim=-1)).squeeze(-1)  # (B, A)
-            logits = logits.masked_fill(~batch["a_mask"], -1e9)
+            logits = logits.masked_fill(~batch["a_mask"], -1e4)
             quantiles = self.value_head(cls_h)  # (B, 5)
             return logits, quantiles
 

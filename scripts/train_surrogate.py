@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 import pickle
 import random
@@ -68,6 +69,22 @@ def main() -> None:
     val_data = [raw[i] for i in indices[split:]]
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_amp = device.type == "cuda"
+    if use_amp:
+        def amp_ctx():
+            try:
+                return torch.amp.autocast("cuda", dtype=torch.float16)
+            except AttributeError:
+                return torch.cuda.amp.autocast(dtype=torch.float16)
+
+        try:
+            scaler = torch.amp.GradScaler("cuda")
+        except AttributeError:
+            scaler = torch.cuda.amp.GradScaler()
+    else:
+        amp_ctx = lambda: nullcontext()
+        scaler = None
+
     model_cfg = {"d_model": args.d_model, "n_layers": args.n_layers, "n_heads": args.n_heads}
     model = BattleSurrogateNet(**model_cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
@@ -98,20 +115,28 @@ def main() -> None:
             t_b = {k: torch.from_numpy(v).to(device) for k, v in np_b.items()}
             tgt_log_sc, tgt_rel_sd, tgt_stam = make_targets(rows)
 
-            pred_log_sc, pred_rel_sd, pred_stam = model(t_b)
-            # 同时监督三维分项得分与总分 log1p 一致性，抑制总分过估导致 1/2 次试镜误判过关
-            loss_sc = F.smooth_l1_loss(pred_log_sc, tgt_log_sc, beta=0.25)
-            pred_log_tot = torch.log1p(torch.expm1(pred_log_sc).clamp(min=0.0).sum(dim=-1))
-            tgt_log_tot = torch.log1p(torch.expm1(tgt_log_sc).clamp(min=0.0).sum(dim=-1))
-            loss_tot = F.smooth_l1_loss(pred_log_tot, tgt_log_tot, beta=0.20)
-            loss_sd = F.mse_loss(pred_rel_sd, tgt_rel_sd)
-            loss_st = F.mse_loss(pred_stam, tgt_stam)
-            loss = loss_sc + 0.60 * loss_tot + 0.25 * loss_sd + 0.5 * loss_st
+            with amp_ctx():
+                pred_log_sc, pred_rel_sd, pred_stam = model(t_b)
+                # 同时监督三维分项得分与总分 log1p 一致性，抑制总分过估导致 1/2 次试镜误判过关
+                loss_sc = F.smooth_l1_loss(pred_log_sc.float(), tgt_log_sc, beta=0.25)
+                pred_log_tot = torch.log1p(torch.expm1(pred_log_sc.float()).clamp(min=0.0).sum(dim=-1))
+                tgt_log_tot = torch.log1p(torch.expm1(tgt_log_sc).clamp(min=0.0).sum(dim=-1))
+                loss_tot = F.smooth_l1_loss(pred_log_tot, tgt_log_tot, beta=0.20)
+                loss_sd = F.mse_loss(pred_rel_sd.float(), tgt_rel_sd)
+                loss_st = F.mse_loss(pred_stam.float(), tgt_stam)
+                loss = loss_sc + 0.60 * loss_tot + 0.25 * loss_sd + 0.5 * loss_st
 
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            if use_amp and scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
 
             tr_loss += float(loss.item()) * len(rows)
             tr_n += len(rows)
@@ -128,14 +153,16 @@ def main() -> None:
                 t_b = {k: torch.from_numpy(v).to(device) for k, v in np_b.items()}
                 tgt_log_sc, tgt_rel_sd, tgt_stam = make_targets(rows)
 
-                pred_log_sc, pred_rel_sd, pred_stam = model(t_b)
+                with amp_ctx():
+                    pred_log_sc, pred_rel_sd, pred_stam = model(t_b)
+                pred_log_sc = pred_log_sc.float()
                 pred_log_tot = torch.log1p(torch.expm1(pred_log_sc).clamp(min=0.0).sum(dim=-1))
                 tgt_log_tot = torch.log1p(torch.expm1(tgt_log_sc).clamp(min=0.0).sum(dim=-1))
                 loss = (
                     F.smooth_l1_loss(pred_log_sc, tgt_log_sc, beta=0.25)
                     + 0.60 * F.smooth_l1_loss(pred_log_tot, tgt_log_tot, beta=0.20)
-                    + 0.25 * F.mse_loss(pred_rel_sd, tgt_rel_sd)
-                    + 0.5 * F.mse_loss(pred_stam, tgt_stam)
+                    + 0.25 * F.mse_loss(pred_rel_sd.float(), tgt_rel_sd)
+                    + 0.5 * F.mse_loss(pred_stam.float(), tgt_stam)
                 )
                 val_loss += float(loss.item()) * len(rows)
                 val_n += len(rows)

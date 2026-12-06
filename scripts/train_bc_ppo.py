@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 import random
 import statistics
@@ -29,6 +30,27 @@ from gakumas_rl.encoder import OuterEncoder
 from gakumas_rl.model import NIAMacroNet, QUANTILES, TORCH_AVAILABLE, quantile_huber_loss
 from gakumas_rl.nia_env import NIAEnv
 from scripts.run_baseline import heuristic_policy
+
+
+def _make_amp_helpers(device: object):
+    """为 CUDA (含 T4) 启用 FP16 混合精度上下文与 GradScaler；CPU 自动退化为空操作。"""
+    import torch
+
+    use_amp = getattr(device, "type", "") == "cuda"
+    if not use_amp:
+        return (lambda: nullcontext()), None, False
+
+    def amp_ctx():
+        try:
+            return torch.amp.autocast("cuda", dtype=torch.float16)
+        except AttributeError:
+            return torch.cuda.amp.autocast(dtype=torch.float16)
+
+    try:
+        scaler = torch.amp.GradScaler("cuda")
+    except AttributeError:
+        scaler = torch.cuda.amp.GradScaler()
+    return amp_ctx, scaler, True
 
 
 def collect_bc_dataset(
@@ -99,6 +121,7 @@ def train_bc(
     print(f"[BC] 采集完成: {n:,} 步 ({time.perf_counter() - t0:.1f}s)，开始预训练 {epochs} epochs...")
 
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    amp_ctx, scaler, use_amp = _make_amp_helpers(device)
     indices = list(range(n))
     model.train()
 
@@ -111,15 +134,23 @@ def train_bc(
             act_t = torch.tensor([all_act[i] for i in batch_idx], dtype=torch.long, device=device)
             ret_t = torch.tensor([all_ret[i] for i in batch_idx], dtype=torch.float32, device=device)
 
-            logits, quantiles = model(obs_b)
-            loss_pi = F.cross_entropy(logits, act_t)
-            loss_v = quantile_huber_loss(quantiles, ret_t)
-            loss = loss_pi + 0.5 * loss_v
+            with amp_ctx():
+                logits, quantiles = model(obs_b)
+                loss_pi = F.cross_entropy(logits.float(), act_t)
+                loss_v = quantile_huber_loss(quantiles.float(), ret_t)
+                loss = loss_pi + 0.5 * loss_v
 
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            if use_amp and scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
 
             bs = len(batch_idx)
             total_pi += float(loss_pi.item()) * bs
@@ -169,16 +200,22 @@ def evaluate_model(
             active_flags.append(False)
             active_steps.append(0)
 
+    amp_ctx, _, _ = _make_amp_helpers(device)
     with torch.no_grad():
         while completed < episodes:
             live_indices = [i for i, flg in enumerate(active_flags) if flg]
-            obs_batch = [enc.encode(envs[i], active_states[i]) for i in live_indices]
+            obs_batch = enc.encode_batch(
+                [envs[i] for i in live_indices],
+                [active_states[i] for i in live_indices],
+            )
             t_batch = to_torch_batch(collate_observations_np(obs_batch), device)
-            logits, _ = model(t_batch)
+            with amp_ctx():
+                logits, _ = model(t_batch)
+            logits_f = logits.float()
             if greedy:
-                chosen = logits.argmax(dim=-1).cpu().tolist()
+                chosen = logits_f.argmax(dim=-1).cpu().tolist()
             else:
-                dist = torch.distributions.Categorical(logits=logits)
+                dist = torch.distributions.Categorical(logits=logits_f)
                 chosen = dist.sample().cpu().tolist()
 
             for idx_pos, env_i in enumerate(live_indices):
@@ -363,9 +400,12 @@ def run_ppo(args: argparse.Namespace) -> None:
                 os.path.join(args.save_dir, "best.pt"),
             )
 
-    # 阶段 2: 向量化 Maskable PPO
+    # 阶段 2: 向量化 Maskable PPO (AMP FP16 + 批量雷达推理)
     envs = [NIAEnv(config=run_cfg, evaluator=evaluator, fail_penalty=args.fail_penalty) for _ in range(args.num_envs)]
     enc = OuterEncoder()
+    amp_ctx, scaler, use_amp = _make_amp_helpers(device)
+    if use_amp:
+        print("[AMP] 已启用 CUDA FP16 混合精度与批量雷达推理加速", flush=True)
     states = [e.reset(seed=args.seed * 1000 + i)[0] for i, e in enumerate(envs)]
     ep_seed_cursor = args.seed * 1000 + args.num_envs
 
@@ -391,14 +431,15 @@ def run_ppo(args: argparse.Namespace) -> None:
         model.eval()
         with torch.no_grad():
             for t in range(args.rollout_steps):
-                step_obs = [enc.encode(envs[i], states[i]) for i in range(args.num_envs)]
+                step_obs = enc.encode_batch(envs, states)
                 buf_obs.append(step_obs)
                 t_batch = to_torch_batch(collate_observations_np(step_obs), device)
-                logits, quantiles = model(t_batch)
-                dist = torch.distributions.Categorical(logits=logits)
+                with amp_ctx():
+                    logits, quantiles = model(t_batch)
+                dist = torch.distributions.Categorical(logits=logits.float())
                 act = dist.sample()
                 logp = dist.log_prob(act)
-                val = quantiles.mean(dim=-1)
+                val = quantiles.float().mean(dim=-1)
 
                 act_np = act.cpu().numpy()
                 buf_act[t] = act_np
@@ -415,9 +456,10 @@ def run_ppo(args: argparse.Namespace) -> None:
                     states[i] = st
 
             # Bootstrap 末端价值
-            last_obs = [enc.encode(envs[i], states[i]) for i in range(args.num_envs)]
-            _, last_q = model(to_torch_batch(collate_observations_np(last_obs), device))
-            last_val = last_q.mean(dim=-1).cpu().numpy()
+            last_obs = enc.encode_batch(envs, states)
+            with amp_ctx():
+                _, last_q = model(to_torch_batch(collate_observations_np(last_obs), device))
+            last_val = last_q.float().mean(dim=-1).cpu().numpy()
 
         total_env_steps += args.rollout_steps * args.num_envs
 
@@ -456,22 +498,30 @@ def run_ppo(args: argparse.Namespace) -> None:
                 adv_t = torch.from_numpy(flat_adv[mb]).to(device)
                 ret_t = torch.from_numpy(flat_ret[mb]).to(device)
 
-                logits, quantiles = model(obs_b)
-                dist = torch.distributions.Categorical(logits=logits)
-                new_logp = dist.log_prob(act_t)
-                entropy = dist.entropy().mean()
+                with amp_ctx():
+                    logits, quantiles = model(obs_b)
+                    dist = torch.distributions.Categorical(logits=logits.float())
+                    new_logp = dist.log_prob(act_t)
+                    entropy = dist.entropy().mean()
 
-                ratio = (new_logp - old_logp_t).exp()
-                surr1 = ratio * adv_t
-                surr2 = torch.clamp(ratio, 1.0 - args.clip_eps, 1.0 + args.clip_eps) * adv_t
-                pi_loss = -torch.min(surr1, surr2).mean()
-                v_loss = quantile_huber_loss(quantiles, ret_t)
-                loss = pi_loss + args.vf_coef * v_loss - cur_ent * entropy
+                    ratio = (new_logp - old_logp_t).exp()
+                    surr1 = ratio * adv_t
+                    surr2 = torch.clamp(ratio, 1.0 - args.clip_eps, 1.0 + args.clip_eps) * adv_t
+                    pi_loss = -torch.min(surr1, surr2).mean()
+                    v_loss = quantile_huber_loss(quantiles.float(), ret_t)
+                    loss = pi_loss + args.vf_coef * v_loss - cur_ent * entropy
 
                 optimizer.zero_grad(set_to_none=True)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 0.8)
-                optimizer.step()
+                if use_amp and scaler is not None:
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 0.8)
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 0.8)
+                    optimizer.step()
 
                 approx_kl = float((old_logp_t - new_logp).mean().item())
                 pi_losses.append(float(pi_loss.item()))
