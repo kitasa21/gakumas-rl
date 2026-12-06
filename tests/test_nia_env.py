@@ -287,6 +287,77 @@ class TestOfficialCatalogAndEnv(unittest.TestCase):
             adv.undo()
         self.assertEqual(adv.state.week, orig_week)
 
+    def test_direction_b_smart_vision_and_autosync(self) -> None:
+        from advisor.inference import LiveProduceAdvisor
+        from advisor.overlay_app import discover_default_onnx
+        from advisor.vision import (
+            CardNameMatcher,
+            VisionReading,
+            parse_votes_from_text,
+            parse_week_from_text,
+        )
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        py_compile.compile(os.path.join(root, "advisor", "vision.py"), doraise=True)
+
+        # 确认默认策略模型扫描不会误选外部 YOLO 模型 producer.onnx
+        default_policy = discover_default_onnx(root)
+        if default_policy is not None:
+            self.assertNotEqual(os.path.basename(default_policy).lower(), "producer.onnx")
+
+        # 进度周数与票数解析
+        self.assertEqual(parse_week_from_text("一次オーディションまで あと3週", current_week=1), (6, 3))
+        self.assertEqual(parse_week_from_text("二次オーディションまで あと2週", current_week=10), (15, 2))
+        self.assertEqual(parse_week_from_text("FINALEまで あと4週", current_week=18), (22, 4))
+        self.assertEqual(parse_votes_from_text("18,450 / 25,000"), 18450)
+
+        # 官方 935 卡池模糊匹配测试（含强化 + 与轻微 OCR 噪声）
+        adv = LiveProduceAdvisor(p_idol_id=-1)
+        matcher = CardNameMatcher(adv.catalog)
+        pool = adv.catalog.draft_pool_for_plan(adv.state.config.plan, max_plv=65)
+        sample_cards = [adv.catalog.cards[cid] for cid in pool[:3]]
+        for sc in sample_cards:
+            hit = matcher.match_text(f" {sc.name} ", plan=adv.state.config.plan)
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[0], sc.id)
+
+        # 测试自动盯屏视觉结果同步（周行动 -> 3选1 -> 战斗跳过 -> 回周行动）
+        r_week = VisionReading(
+            ok=True,
+            changed=True,
+            scene="WEEK_ACTION",
+            week=12,
+            stamina=29,
+            max_stamina=40,
+            p_points=165,
+            params=(640, 880, 710),
+            votes=18450,
+            sp_flags=(False, True, False),
+        )
+        self.assertTrue(adv.sync_from_vision(r_week))
+        self.assertEqual(adv.state.week, 12)
+        self.assertEqual(adv.state.params, [640, 880, 710])
+        self.assertEqual(adv.state.ctx.get("sp_flags"), {"vo": False, "da": True, "vi": False})
+        # 相同画面再次传入不应重复入栈
+        self.assertFalse(adv.sync_from_vision(r_week))
+
+        # 打牌中必须跳过，不得破坏外层状态
+        r_battle = VisionReading(ok=True, changed=True, scene="IN_BATTLE", week=1, stamina=5)
+        self.assertFalse(adv.sync_from_vision(r_battle))
+        self.assertEqual(adv.state.week, 12)
+
+        # 3选1抓牌画面自动切入 CARD_DRAFT
+        r_draft = VisionReading(
+            ok=True,
+            changed=True,
+            scene="CARD_DRAFT",
+            draft_card_ids=[c.id for c in sample_cards],
+            draft_card_names=[c.name for c in sample_cards],
+        )
+        self.assertTrue(adv.sync_from_vision(r_draft))
+        self.assertEqual(adv.state.phase, Phase.CARD_DRAFT)
+        self.assertEqual(len(adv.state.ctx["candidates"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

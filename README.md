@@ -26,9 +26,10 @@ E:\gakumas-rl\
 │   ├── batching.py        # 变长观测批量 Padding 拼接器
 │   └── model.py           # PyTorch Relational Pointer Transformer + 5 分位数 Value Head
 ├── advisor\               # 方向 B：纯只读悬浮窗 AI 军师（严格只读，零模拟输入）
-│   ├── inference.py       # 本地 CPU ONNX 毫秒级推理 + 可撤销状态追踪器
-│   ├── capture.py         # 只读 Win32 窗口抓屏 + 可选 RapidOCR 数值识别
-│   └── overlay_app.py     # 置顶半透明暗色 tkinter 悬浮窗 GUI
+│   ├── inference.py       # 本地 CPU ONNX 毫秒级推理 + 可撤销状态追踪 + 视觉自动同步
+│   ├── capture.py         # 只读 Win32 窗口抓屏（零 pywin32 依赖）
+│   ├── vision.py          # YOLO ONNX UI 定位 + RapidOCR + 官方 935 卡池模糊匹配自动读屏引擎
+│   └── overlay_app.py     # HiDPI 高清置顶半透明暗色 tkinter 悬浮窗（支持后台自动盯屏）
 ├── models\                # 存放从 Google Drive 下载的 nia_macro_*.onnx（自动加载最新模型）
 ├── scripts\
 │   ├── launch_advisor.py  # 一键启动只读悬浮窗 AI 军师

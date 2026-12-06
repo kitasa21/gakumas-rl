@@ -241,6 +241,92 @@ class LiveProduceAdvisor:
         _, _, _, _, info = self.env.step(action_idx)
         return info
 
+    def sync_from_vision(self, reading: Any) -> bool:
+        """将自动盯屏视觉引擎识别到的画面状态安全同步到当前状态机（仅在有真实变化时写入）。"""
+        if not getattr(reading, "ok", False) or not getattr(reading, "changed", False):
+            return False
+        scene = getattr(reading, "scene", "UNKNOWN")
+        if scene == "IN_BATTLE":
+            return False
+
+        s = self.state
+        need_num_change = False
+        new_max_stam = getattr(reading, "max_stamina", None)
+        new_stam = getattr(reading, "stamina", None)
+        new_p = getattr(reading, "p_points", None)
+        new_votes = getattr(reading, "votes", None)
+        new_params = getattr(reading, "params", None)
+        new_week = getattr(reading, "week", None)
+        new_sp = getattr(reading, "sp_flags", None)
+        new_draft_ids = list(getattr(reading, "draft_card_ids", []) or [])
+
+        if new_max_stam is not None and int(new_max_stam) > 0 and int(new_max_stam) != s.max_stamina:
+            need_num_change = True
+        if new_stam is not None and max(0, min(new_max_stam or s.max_stamina, int(new_stam))) != s.stamina:
+            need_num_change = True
+        if new_p is not None and max(0, int(new_p)) != s.p_points:
+            need_num_change = True
+        if new_votes is not None and max(0, int(new_votes)) != s.votes:
+            need_num_change = True
+        if new_params is not None and len(new_params) == 3:
+            clamped = [max(0, min(s.config.max_param, int(v))) for v in new_params]
+            if clamped != s.params:
+                need_num_change = True
+        if new_week is not None and 1 <= int(new_week) <= 26 and int(new_week) != s.week:
+            need_num_change = True
+
+        # 检查是否需要切换为 3 选 1 抓牌阶段
+        valid_draft = [int(cid) for cid in new_draft_ids if int(cid) in self.catalog.cards]
+        cur_draft_ids = [c.card_id for c in s.ctx.get("candidates", [])] if s.phase == Phase.CARD_DRAFT else []
+        need_draft_change = (scene == "CARD_DRAFT" and len(valid_draft) >= 2 and valid_draft != cur_draft_ids)
+
+        # 检查是否从 3 选 1 回到周主行动大地图
+        need_return_week = (scene == "WEEK_ACTION" and s.phase not in (Phase.WEEK_ACTION, Phase.AUDITION_TIER))
+
+        # 检查当周 SP 标记是否有变化
+        need_sp_change = False
+        if new_sp is not None and len(new_sp) == 3 and (scene == "WEEK_ACTION" or s.phase == Phase.WEEK_ACTION):
+            cur_sp = s.ctx.get("sp_flags", {})
+            target_sp = {"vo": bool(new_sp[0]), "da": bool(new_sp[1]), "vi": bool(new_sp[2])}
+            if cur_sp != target_sp:
+                need_sp_change = True
+
+        if not (need_num_change or need_draft_change or need_return_week or need_sp_change):
+            return False
+
+        self._push_undo()
+        if new_max_stam is not None and int(new_max_stam) > 0:
+            s.max_stamina = int(new_max_stam)
+        if new_stam is not None:
+            s.stamina = max(0, min(s.max_stamina, int(new_stam)))
+        if new_p is not None:
+            s.p_points = max(0, int(new_p))
+        if new_votes is not None:
+            s.votes = max(0, int(new_votes))
+        if new_params is not None and len(new_params) == 3:
+            s.params = [max(0, min(s.config.max_param, int(v))) for v in new_params]
+
+        if new_week is not None and 1 <= int(new_week) <= 26 and int(new_week) != s.week:
+            s.week = int(new_week)
+            s.reward_queue.clear()
+            self.env._prepare_week(s)
+        elif need_return_week:
+            s.reward_queue.clear()
+            self.env._prepare_week(s)
+
+        if need_draft_change:
+            s.phase = Phase.CARD_DRAFT
+            s.ctx = {
+                "candidates": [CardInstance(cid) for cid in valid_draft[:3]],
+                "can_reroll": s.reroll_remaining > 0,
+                "upgraded_prob": 0.2,
+                "ssr_boost": False,
+            }
+        elif need_sp_change and s.phase == Phase.WEEK_ACTION and new_sp is not None:
+            s.ctx["sp_flags"] = {"vo": bool(new_sp[0]), "da": bool(new_sp[1]), "vi": bool(new_sp[2])}
+
+        return True
+
     # ------------------------------------------------------------------ AI 实时推理与风险预警
     def advise(self) -> AdvisorOutput:
         s = self.state

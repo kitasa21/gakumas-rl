@@ -5,6 +5,7 @@ __pycache__/
 checkpoints/
 *.pt
 *.onnx
+models/*_meta.json
 *.pkl
 .ipynb_checkpoints/
 .vscode/

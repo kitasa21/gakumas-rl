@@ -13,6 +13,8 @@ import ctypes
 import glob
 import os
 import sys
+import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Tuple
@@ -21,11 +23,11 @@ from gakumas_rl.nia_env import Phase
 
 from .capture import (
     OCR_AVAILABLE,
-    ScreenStateReader,
     WindowInfo,
     list_candidate_windows,
 )
 from .inference import AdvisorOutput, LiveProduceAdvisor, ORT_AVAILABLE, QUANTILE_LABELS
+from .vision import SmartScreenAnalyzer, VisionReading
 
 # ---------------------------------------------------------------------- 深色现代主题配色
 BG_MAIN = "#111622"
@@ -95,15 +97,23 @@ def enable_windows_hidpi() -> float:
 
 
 def discover_default_onnx(project_root: Optional[str] = None) -> Optional[str]:
-    """自动扫描 E:\\gakumas-rl\\models 目录，优先选用最新修改的 .onnx 模型。"""
+    """自动扫描 E:\\gakumas-rl\\models 目录，优先选用最新修改的策略模型（排除 YOLO 视觉模型）。"""
     root = project_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     models_dir = os.path.join(root, "models")
     if not os.path.isdir(models_dir):
         return None
-    candidates = glob.glob(os.path.join(models_dir, "*.onnx"))
+    excluded = {"producer.onnx", "base_ui.onnx", "clip_visual.onnx"}
+    candidates = [
+        p
+        for p in glob.glob(os.path.join(models_dir, "*.onnx"))
+        if os.path.basename(p).lower() not in excluded
+    ]
     if not candidates:
         return None
-    candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    # 优先选择 nia_macro*.onnx，其次按修改时间最新
+    candidates.sort(
+        key=lambda p: (not os.path.basename(p).lower().startswith("nia_macro"), -os.path.getmtime(p))
+    )
     return candidates[0]
 
 
@@ -126,7 +136,10 @@ class AdvisorOverlayApp:
             p_idol_id=p_idol_id if p_idol_id is not None else -1,
             onnx_path=resolved_onnx,
         )
-        self.reader = ScreenStateReader()
+        self.analyzer = SmartScreenAnalyzer(catalog=self.advisor.catalog)
+        self._watch_active = False
+        self._watch_stop = threading.Event()
+        self._watch_thread: Optional[threading.Thread] = None
         self._windows: List[WindowInfo] = []
         self._idol_label_to_id: Dict[str, int] = {}
         self._idol_id_to_label: Dict[int, str] = {}
@@ -139,6 +152,7 @@ class AdvisorOverlayApp:
         self._refresh_windows()
         self._refresh_card_catalog_choices()
         self.refresh_all()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ------------------------------------------------------------------ 窗口与主题初始化
     def _configure_window(self, alpha: float) -> None:
@@ -281,9 +295,10 @@ class AdvisorOverlayApp:
         self._build_tools_notebook(self.body)
 
     def _env_capability_text(self) -> str:
-        ort_tag = "ONNX✓" if ORT_AVAILABLE else "ONNX✗(启发式)"
-        ocr_tag = "OCR✓" if OCR_AVAILABLE else "OCR✗(手填)"
-        return f"{ort_tag} · {ocr_tag}"
+        ort_tag = "ONNX✓" if ORT_AVAILABLE else "ONNX✗"
+        yolo_tag = "YOLO✓" if self.analyzer.yolo_available else "YOLO✗"
+        ocr_tag = "OCR✓" if OCR_AVAILABLE else "OCR✗"
+        return f"{ort_tag} · {yolo_tag} · {ocr_tag}"
 
     def _make_card(self, parent: tk.Widget, title: str) -> tk.Frame:
         outer = tk.Frame(
@@ -379,9 +394,9 @@ class AdvisorOverlayApp:
             self._idol_label_to_id[lbl] = p.id
             self._idol_id_to_label[p.id] = lbl
 
-    # 2. 只读窗口绑定与抓屏卡
+    # 2. 只读窗口绑定与全自动盯屏卡
     def _build_capture_card(self, parent: tk.Widget) -> None:
-        card = self._make_card(parent, "游戏窗口只读抓屏（不激活、不点击窗口）")
+        card = self._make_card(parent, "全自动只读盯屏（YOLO+OCR 实时读数 · 零模拟点击）")
 
         row = tk.Frame(card, bg=BG_CARD)
         row.pack(fill=tk.X)
@@ -393,14 +408,33 @@ class AdvisorOverlayApp:
             font=("Microsoft YaHei UI", 8),
         )
         self.win_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
-        self._make_btn(row, "刷新", self._refresh_windows, padx=6).pack(side=tk.LEFT, padx=(0, 4))
-        self._make_btn(row, "抓屏读数", self._on_capture_screen, bg="#19413A", fg=ACCENT_GREEN).pack(
-            side=tk.LEFT
+        self._make_btn(row, "刷新", self._refresh_windows, padx=6).pack(side=tk.LEFT)
+
+        row2 = tk.Frame(card, bg=BG_CARD)
+        row2.pack(fill=tk.X, pady=(5, 0))
+        self.watch_btn = self._make_btn(
+            row2,
+            "▶ 开启自动盯屏（实时读屏给建议）",
+            self._on_toggle_watch,
+            bg="#15473A",
+            fg=ACCENT_GREEN,
+            padx=10,
+            pady=4,
         )
+        self.watch_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        self._make_btn(
+            row2,
+            "抓屏一次",
+            self._on_capture_screen,
+            bg="#203752",
+            fg=ACCENT_CYAN,
+            padx=8,
+            pady=4,
+        ).pack(side=tk.RIGHT)
 
         self.capture_status_lbl = tk.Label(
             card,
-            text="选择学マス/模拟器窗口后，点击“抓屏读数”自动同步数值（或直接在下方手动校准）。",
+            text="选中游戏/模拟器窗口后，点「开启自动盯屏」即可每秒自动识别周数、三维、体力、P点、SP 与 3选1 技能卡。",
             bg=BG_CARD,
             fg=FG_MUTED,
             font=("Microsoft YaHei UI", 8),
@@ -880,32 +914,95 @@ class AdvisorOverlayApp:
         else:
             self.win_var.set("（未检测到可用窗口）")
 
-    def _on_capture_screen(self) -> None:
+    def _selected_window(self) -> Optional[WindowInfo]:
         idx = self.win_combo.current()
         if idx < 0 or idx >= len(self._windows):
+            return None
+        return self._windows[idx]
+
+    def _on_capture_screen(self) -> None:
+        win = self._selected_window()
+        if win is None:
             self.capture_status_lbl.configure(text="请先在下拉框中选择游戏/模拟器窗口。", fg=ACCENT_GOLD)
             return
-        win = self._windows[idx]
-        reading = self.reader.read_window(win.hwnd)
-        self.capture_status_lbl.configure(
-            text=reading.message,
-            fg=ACCENT_GREEN if (reading.ok and reading.ocr_available) else ACCENT_GOLD,
+        self.capture_status_lbl.configure(text="正在识别当前游戏画面...", fg=ACCENT_CYAN)
+        self.root.update_idletasks()
+        reading = self.analyzer.analyze_window(
+            win.hwnd,
+            plan=self.advisor.state.config.plan,
+            current_week=self.advisor.state.week,
+            force=True,
         )
-        if not reading.ok:
+        self._apply_vision_reading(reading)
+
+    def _on_toggle_watch(self) -> None:
+        if self._watch_active:
+            self._stop_watch()
             return
-        # 若 OCR 成功提取到了任意字段，自动覆写到状态并重算建议
-        if any(
-            x is not None
-            for x in (reading.stamina, reading.max_stamina, reading.p_points, reading.params, reading.votes)
-        ):
-            self.advisor.sync_numbers(
-                params=reading.params,
-                stamina=reading.stamina,
-                max_stamina=reading.max_stamina,
-                p_points=reading.p_points,
-                votes=reading.votes,
-            )
+        win = self._selected_window()
+        if win is None:
+            self._refresh_windows()
+            win = self._selected_window()
+        if win is None:
+            self.capture_status_lbl.configure(text="未找到可用游戏窗口，请先打开学マス或模拟器后点「刷新」。", fg=ACCENT_GOLD)
+            return
+        self._watch_active = True
+        self._watch_stop.clear()
+        self.analyzer.reset_debounce()
+        self.watch_btn.configure(text="■ 停止自动盯屏（实时监控中）", bg="#54222C", fg=ACCENT_RED)
+        self.capture_status_lbl.configure(
+            text=_tcl_safe(f"已开启自动盯屏：{win.title}（画面变化时自动读数并刷新 AI 建议）"),
+            fg=ACCENT_GREEN,
+        )
+        hwnd = win.hwnd
+        self._watch_thread = threading.Thread(target=self._watch_loop, args=(hwnd,), daemon=True)
+        self._watch_thread.start()
+
+    def _stop_watch(self) -> None:
+        self._watch_active = False
+        self._watch_stop.set()
+        try:
+            self.watch_btn.configure(text="▶ 开启自动盯屏（实时读屏给建议）", bg="#15473A", fg=ACCENT_GREEN)
+            self.capture_status_lbl.configure(text="已暂停自动盯屏。", fg=FG_MUTED)
+        except tk.TclError:
+            pass
+
+    def _watch_loop(self, hwnd: int) -> None:
+        first_frame = True
+        while not self._watch_stop.is_set():
+            try:
+                plan = self.advisor.state.config.plan
+                cur_week = self.advisor.state.week
+                reading = self.analyzer.analyze_window(
+                    hwnd,
+                    plan=plan,
+                    current_week=cur_week,
+                    force=first_frame,
+                )
+                first_frame = False
+                if not self._watch_stop.is_set():
+                    self.root.after(0, self._apply_vision_reading, reading)
+            except Exception as exc:
+                err_r = VisionReading(ok=False, changed=False, summary=f"自动盯屏异常: {exc}")
+                if not self._watch_stop.is_set():
+                    self.root.after(0, self._apply_vision_reading, err_r)
+            self._watch_stop.wait(0.95)
+
+    def _apply_vision_reading(self, reading: VisionReading) -> None:
+        if not reading.ok:
+            self.capture_status_lbl.configure(text=_tcl_safe(reading.summary), fg=ACCENT_RED)
+            return
+        if not reading.changed:
+            return
+        color = ACCENT_GREEN if reading.scene not in ("UNKNOWN", "IN_BATTLE") else ACCENT_GOLD
+        self.capture_status_lbl.configure(text=_tcl_safe(reading.summary), fg=color)
+        if self.advisor.sync_from_vision(reading):
             self.refresh_all()
+
+    def _on_close(self) -> None:
+        self._watch_active = False
+        self._watch_stop.set()
+        self.root.destroy()
 
     def _on_sp_changed(self) -> None:
         self.advisor.sync_week_sp_flags(
