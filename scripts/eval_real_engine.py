@@ -81,9 +81,25 @@ def run_benchmark(
     print(f"  End weeks : {dict(aud_weeks_reached.most_common())}", flush=True)
 
 
+def _load_ppo(ckpt_path: str, device) -> "NIAMacroNet":
+    import torch
+
+    ck = torch.load(ckpt_path, map_location=device)
+    cargs = ck.get("args", {})
+    model = NIAMacroNet(
+        d_model=cargs.get("d_model", 128),
+        n_layers=cargs.get("n_layers", 4),
+        n_heads=cargs.get("n_heads", 4),
+    ).to(device)
+    model.load_state_dict(ck["model"])
+    model.eval()
+    return model
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description="在真实 gakumas-engine 上盲测 Heuristic vs PPO")
-    p.add_argument("--ppo-ckpt", type=str, required=True, help="待验收的 PPO best.pt 路径")
+    p = argparse.ArgumentParser(description="在真实 gakumas-engine 上盲测 Heuristic vs PPO（支持三方对比）")
+    p.add_argument("--ppo-ckpt", type=str, required=True, help="待验收的当前 PPO best.pt 路径")
+    p.add_argument("--compare-ckpt", type=str, default="", help="可选：上一轮 PPO best.pt 路径，用于同种子对照进步幅度")
     p.add_argument("--episodes", type=int, default=40)
     p.add_argument("--rollouts", type=int, default=2, help="每场试镜在真实引擎跑几局取均值")
     p.add_argument("--workers", type=int, default=2)
@@ -96,20 +112,15 @@ def main() -> None:
     import torch
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    ck = torch.load(args.ppo_ckpt, map_location=device)
-    cargs = ck.get("args", {})
-    model = NIAMacroNet(
-        d_model=cargs.get("d_model", 128),
-        n_layers=cargs.get("n_layers", 4),
-        n_heads=cargs.get("n_heads", 4),
-    ).to(device)
-    model.load_state_dict(ck["model"])
-    model.eval()
+    model = _load_ppo(args.ppo_ckpt, device)
+    prev_model = _load_ppo(args.compare_ckpt, device) if (args.compare_ckpt and os.path.isfile(args.compare_ckpt)) else None
 
     cfg = RunConfig(p_idol_id=args.p_idol_id, random_plan=args.random_plan or None)
     with GakumasEngineEvaluator(num_workers=args.workers, num_rollouts=args.rollouts) as engine:
         run_benchmark("Heuristic Baseline", args.episodes, cfg, engine, "heuristic")
-        run_benchmark("PPO Model (Real-Engine Eval)", args.episodes, cfg, engine, "ppo", model=model, device=device)
+        if prev_model is not None:
+            run_benchmark("Prev-Round PPO (Real-Engine)", args.episodes, cfg, engine, "ppo", model=prev_model, device=device)
+        run_benchmark("Current PPO (Real-Engine)", args.episodes, cfg, engine, "ppo", model=model, device=device)
 
 
 if __name__ == "__main__":

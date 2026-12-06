@@ -117,11 +117,13 @@ class NIAEnv:
         evaluator: Optional[BattleEvaluator] = None,
         catalog: Optional[GameCatalog] = None,
         reward_shaping: bool = True,
+        fail_penalty: float = 0.5,
     ) -> None:
         self.catalog = catalog or get_catalog()
         self.config = config or RunConfig()
         self.evaluator = evaluator or HeuristicSurrogateEvaluator(catalog=self.catalog)
         self.reward_shaping = reward_shaping
+        self.fail_penalty = float(fail_penalty)
         self.rng = random.Random()
         self.state: Optional[NIAState] = None
         self.step_count = 0
@@ -147,6 +149,7 @@ class NIAEnv:
             evaluator=self.evaluator,
             catalog=self.catalog,
             reward_shaping=self.reward_shaping,
+            fail_penalty=self.fail_penalty,
         )
         copied.rng = random.Random()
         copied.rng.setstate(self.rng.getstate())
@@ -473,7 +476,7 @@ class NIAEnv:
         terminated = s.phase == Phase.TERMINAL
         if terminated:
             if s.failed:
-                reward -= 0.5
+                reward -= self.fail_penalty
             else:
                 eval_res = nia_final_evaluation(s.params, s.votes)
                 reward += float(eval_res["score"]) / 25000.0

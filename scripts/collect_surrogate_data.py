@@ -35,49 +35,61 @@ def harvest_snapshots(
     config: RunConfig,
     seed: int = 2026,
     ppo_ckpt: str = "",
+    surrogate_ckpt: str = "",
+    ppo_ratio: float = 0.65,
+    temperature: float = 0.85,
 ) -> List[Tuple[NIAState, AuditionStageSpec]]:
-    """混合运行随机策略、启发式策略（及可选已训 PPO 策略），覆盖弱/中/强全分布试镜快照。"""
-    env = NIAEnv(config=config)
+    """混合运行随机、启发式及已有 PPO 策略（支持挂载上轮 Surrogate 消除雷达观测偏移）。"""
+    evaluator = None
+    if surrogate_ckpt and os.path.isfile(surrogate_ckpt):
+        import torch
+        from gakumas_rl.surrogate import NeuralSurrogateEvaluator
+
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        evaluator = NeuralSurrogateEvaluator(surrogate_ckpt, device=dev)
+        print(f"[Harvest] 已挂载上轮神经裁判用于环境雷达对齐: {surrogate_ckpt}", flush=True)
+
+    env = NIAEnv(config=config, evaluator=evaluator)
     rng = random.Random(seed)
     snapshots: List[Tuple[NIAState, AuditionStageSpec]] = []
 
     ppo_model = None
     ppo_enc = None
+    ppo_device = None
     if ppo_ckpt and os.path.isfile(ppo_ckpt):
         import torch
-        from gakumas_rl.batching import collate_observations_np, to_torch_batch
         from gakumas_rl.model import NIAMacroNet
 
-        ck = torch.load(ppo_ckpt, map_location="cpu")
+        ppo_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        ck = torch.load(ppo_ckpt, map_location=ppo_device)
         cargs = ck.get("args", {})
         ppo_model = NIAMacroNet(
             d_model=cargs.get("d_model", 128),
             n_layers=cargs.get("n_layers", 4),
             n_heads=cargs.get("n_heads", 4),
-        )
+        ).to(ppo_device)
         ppo_model.load_state_dict(ck["model"])
         ppo_model.eval()
         ppo_enc = OuterEncoder()
-        print(f"[Harvest] 已加载 PPO 检查点参与飞轮采样: {ppo_ckpt}", flush=True)
+        print(f"[Harvest] 已加载 PPO 检查点参与飞轮采样 (ratio={ppo_ratio:.0%}, temp={temperature}): {ppo_ckpt}", flush=True)
 
     ep = 0
     while len(snapshots) < target_samples:
         ep += 1
         state, _ = env.reset(seed=seed + ep * 17)
-        # 按比例分配策略：30% 探索随机/半随机，50% 启发式，20% 已有 PPO（如有）
         r = rng.random()
-        if ppo_model is not None and r < 0.40:
+        if ppo_model is not None and r < ppo_ratio:
             mode = "ppo"
-        elif r < 0.75:
+        elif r < ppo_ratio + (1.0 - ppo_ratio) * 0.65:
             mode = "heuristic"
         else:
             mode = "mixed"
 
         done = False
-        while not done and len(snapshots) < target_samples:
+        steps = 0
+        while not done and len(snapshots) < target_samples and steps < 400:
             actions = env.legal_actions()
             if state.phase == Phase.AUDITION_TIER:
-                # 采集当前试镜快照（覆盖所有合法试镜档位中的 1 个）
                 chosen_tier_act = actions[-1] if rng.random() < 0.8 else rng.choice(actions)
                 spec: AuditionStageSpec = chosen_tier_act.payload["spec"]
                 snapshots.append((copy.deepcopy(state), spec))
@@ -91,12 +103,14 @@ def harvest_snapshots(
                 from gakumas_rl.batching import collate_observations_np, to_torch_batch
 
                 obs = ppo_enc.encode(env, state, actions)
-                tb = to_torch_batch(collate_observations_np([obs]), "cpu")
+                tb = to_torch_batch(collate_observations_np([obs]), ppo_device)
                 with torch.no_grad():
                     logits, _ = ppo_model(tb)
-                    act = int(torch.distributions.Categorical(logits=logits).sample().item())
+                    scaled = logits / max(0.1, float(temperature))
+                    act = int(torch.distributions.Categorical(logits=scaled).sample().item())
 
             state, _, done, _, _ = env.step(act)
+            steps += 1
 
     return snapshots[:target_samples]
 
@@ -109,6 +123,10 @@ def main() -> None:
     p.add_argument("--p-idol-id", type=int, default=21)
     p.add_argument("--random-plan", type=str, default="anomaly", help="sense | logic | anomaly | all | ''")
     p.add_argument("--ppo-ckpt", type=str, default="", help="可选：传入已有 PPO best.pt 做飞轮采样")
+    p.add_argument("--surrogate-ckpt", type=str, default="", help="可选：传入上轮 surrogate_best.pt 保持雷达特征一致")
+    p.add_argument("--ppo-ratio", type=float, default=0.65, help="飞轮采样中 PPO 轨迹占比")
+    p.add_argument("--temperature", type=float, default=0.85, help="PPO 采样温度 (<1 更贴近贪婪策略)")
+    p.add_argument("--merge-data", type=str, default="", help="可选：合并上一轮生成的 .pkl 数据集（DAgger 累积）")
     p.add_argument("--output", type=str, default="./surrogate_data.pkl")
     p.add_argument("--seed", type=int, default=2026)
     args = p.parse_args()
@@ -116,7 +134,15 @@ def main() -> None:
     cfg = RunConfig(p_idol_id=args.p_idol_id, random_plan=args.random_plan or None)
     t0 = time.perf_counter()
     print(f"[Step 1/2] 正在采集 {args.samples} 个试镜快照 (random_plan={cfg.random_plan})...", flush=True)
-    snapshots = harvest_snapshots(args.samples, cfg, seed=args.seed, ppo_ckpt=args.ppo_ckpt)
+    snapshots = harvest_snapshots(
+        args.samples,
+        cfg,
+        seed=args.seed,
+        ppo_ckpt=args.ppo_ckpt,
+        surrogate_ckpt=args.surrogate_ckpt,
+        ppo_ratio=args.ppo_ratio,
+        temperature=args.temperature,
+    )
     print(f"[Step 1/2] 采集完成 ({time.perf_counter() - t0:.1f}s)，启动 {args.workers} 个 gakumas-engine 进程标注...", flush=True)
 
     enc = OuterEncoder()
@@ -127,6 +153,11 @@ def main() -> None:
 
     t1 = time.perf_counter()
     dataset: List[Dict[str, Any]] = []
+    if args.merge_data and os.path.isfile(args.merge_data):
+        with open(args.merge_data, "rb") as fh:
+            prev_data = pickle.load(fh)
+        dataset.extend(prev_data)
+        print(f"[Merge] 已载入上一轮样本 {len(prev_data):,} 条，准备追加新标注 {len(requests):,} 条...", flush=True)
     batch_size = 128
     with GakumasEngineEvaluator(num_workers=args.workers, num_rollouts=args.rollouts) as engine:
         for start in range(0, len(requests), batch_size):

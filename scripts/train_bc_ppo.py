@@ -322,7 +322,22 @@ def run_ppo(args: argparse.Namespace) -> None:
         optimizer.load_state_dict(ckpt["optimizer"])
         start_update = int(ckpt.get("update", 0)) + 1
         best_eval_mean = float(ckpt.get("best_eval_mean", -1.0))
-        print(f"[Resume] 已恢复检查点 {args.resume} (from update={start_update}, best_mean={best_eval_mean:,.0f})")
+        print(f"[Resume] 已恢复检查点 {args.resume} (from update={start_update}, best_mean={best_eval_mean:,.0f})", flush=True)
+    elif args.init_from and os.path.isfile(args.init_from):
+        ckpt = torch.load(args.init_from, map_location=device)
+        model.load_state_dict(ckpt["model"])
+        print(f"[InitFrom] 已加载上一轮权重做飞轮微调（跳过 BC，重置优化器）: {args.init_from}", flush=True)
+        ev = evaluate_model(model, device, episodes=args.eval_episodes, config=run_cfg, evaluator=evaluator)
+        best_eval_mean = float(ev["mean"])
+        print(
+            f"[Eval before Finetune] pass={ev['pass_rate']:.1f}% | mean={ev['mean']:,.0f} | "
+            f"median={ev['median']:,.0f} | max={ev['max']:,} | ranks={ev['ranks']}",
+            flush=True,
+        )
+        torch.save(
+            {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "update": 0, "best_eval_mean": best_eval_mean, "args": vars(args)},
+            os.path.join(args.save_dir, "best.pt"),
+        )
     else:
         # 阶段 1: BC 冷启动预训练
         train_bc(
@@ -349,7 +364,7 @@ def run_ppo(args: argparse.Namespace) -> None:
             )
 
     # 阶段 2: 向量化 Maskable PPO
-    envs = [NIAEnv(config=run_cfg, evaluator=evaluator) for _ in range(args.num_envs)]
+    envs = [NIAEnv(config=run_cfg, evaluator=evaluator, fail_penalty=args.fail_penalty) for _ in range(args.num_envs)]
     enc = OuterEncoder()
     states = [e.reset(seed=args.seed * 1000 + i)[0] for i, e in enumerate(envs)]
     ep_seed_cursor = args.seed * 1000 + args.num_envs
@@ -505,6 +520,8 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="NIA MASTER 外层 BC + Maskable PPO 训练器 (Colab 优化)")
     p.add_argument("--save-dir", type=str, default="./checkpoints")
     p.add_argument("--resume", type=str, default="")
+    p.add_argument("--init-from", type=str, default="", help="飞轮微调：只加载模型权重，跳过 BC 并重置学习率进度")
+    p.add_argument("--fail-penalty", type=float, default=0.5, help="试镜失败惩罚幅度（第 2 轮可设 0.8 强化稳过）")
     p.add_argument("--export-onnx", action="store_true")
     p.add_argument("--cpu", action="store_true")
     p.add_argument("--seed", type=int, default=42)

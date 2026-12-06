@@ -99,10 +99,14 @@ def main() -> None:
             tgt_log_sc, tgt_rel_sd, tgt_stam = make_targets(rows)
 
             pred_log_sc, pred_rel_sd, pred_stam = model(t_b)
+            # 同时监督三维分项得分与总分 log1p 一致性，抑制总分过估导致 1/2 次试镜误判过关
             loss_sc = F.smooth_l1_loss(pred_log_sc, tgt_log_sc, beta=0.25)
+            pred_log_tot = torch.log1p(torch.expm1(pred_log_sc).clamp(min=0.0).sum(dim=-1))
+            tgt_log_tot = torch.log1p(torch.expm1(tgt_log_sc).clamp(min=0.0).sum(dim=-1))
+            loss_tot = F.smooth_l1_loss(pred_log_tot, tgt_log_tot, beta=0.20)
             loss_sd = F.mse_loss(pred_rel_sd, tgt_rel_sd)
             loss_st = F.mse_loss(pred_stam, tgt_stam)
-            loss = loss_sc + 0.25 * loss_sd + 0.5 * loss_st
+            loss = loss_sc + 0.60 * loss_tot + 0.25 * loss_sd + 0.5 * loss_st
 
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -125,8 +129,11 @@ def main() -> None:
                 tgt_log_sc, tgt_rel_sd, tgt_stam = make_targets(rows)
 
                 pred_log_sc, pred_rel_sd, pred_stam = model(t_b)
+                pred_log_tot = torch.log1p(torch.expm1(pred_log_sc).clamp(min=0.0).sum(dim=-1))
+                tgt_log_tot = torch.log1p(torch.expm1(tgt_log_sc).clamp(min=0.0).sum(dim=-1))
                 loss = (
                     F.smooth_l1_loss(pred_log_sc, tgt_log_sc, beta=0.25)
+                    + 0.60 * F.smooth_l1_loss(pred_log_tot, tgt_log_tot, beta=0.20)
                     + 0.25 * F.mse_loss(pred_rel_sd, tgt_rel_sd)
                     + 0.5 * F.mse_loss(pred_stam, tgt_stam)
                 )
@@ -160,6 +167,22 @@ def main() -> None:
                 f"Spearman={spearman:.4f} | logR2={r2:.4f} | MedAPE={med_ape:.1f}%{mark}",
                 flush=True,
             )
+
+    # 输出分舞台精度诊断（便于排查 1次/2次/最终 试镜是否存在系统性高估或低估）
+    stage_buckets: Dict[str, Tuple[List[float], List[float]]] = {}
+    for row, p_val, t_val in zip(val_data, p_arr.tolist(), t_arr.tolist()):
+        sk = row.get("stage_key", "unknown")
+        if sk not in stage_buckets:
+            stage_buckets[sk] = ([], [])
+        stage_buckets[sk][0].append(p_val)
+        stage_buckets[sk][1].append(t_val)
+    print("[Per-Stage Validation Diagnostics]", flush=True)
+    for sk, (ps, ts) in sorted(stage_buckets.items()):
+        pa, ta = np.asarray(ps), np.asarray(ts)
+        sp = spearman_corr(pa, ta)
+        ratio = float(np.median((pa + 1.0) / (ta + 1.0)))
+        mape = float(np.median(np.abs(pa - ta) / np.maximum(1.0, ta))) * 100.0
+        print(f"  {sk:10s} (n={len(ps):4d}) | Spearman={sp:.4f} | MedAPE={mape:.1f}% | Pred/True中位比={ratio:.3f}", flush=True)
 
     print(f"[Done] 蒸馏完成 ({time.perf_counter() - t0:.1f}s)，最佳模型已存至: {args.output}", flush=True)
 
